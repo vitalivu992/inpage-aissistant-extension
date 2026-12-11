@@ -15,7 +15,7 @@ const context: PageContext = {
 describe('request privacy and grounding', () => {
   it.each([context, null])('supports general chat without sending page metadata or passages', (page) => {
     const history = [{ id: '1', role: 'user' as const, content: 'Explain TypeScript' }];
-    const messages = buildMessages(page, [], 'Engineers', history, 'Show me an example');
+    const messages = buildMessages(page, [], 'Technical', history, 'Show me an example');
     const payload = JSON.stringify(messages);
     expect(messages).toHaveLength(3);
     expect(messages[0].content).toContain('Answer general questions');
@@ -26,18 +26,18 @@ describe('request privacy and grounding', () => {
 
   it('never serializes unchecked comments or excluded passages into a request', () => {
     const sources = selectedSources(context, true, false, [2]);
-    const messages = buildMessages(context, sources, 'Executives', [], 'Summarize');
+    const messages = buildMessages(context, sources, 'Journalistic', [], 'Summarize');
     const payload = JSON.stringify(messages);
     expect(payload).toContain('PUBLIC_ARTICLE');
     expect(payload).not.toContain('EXCLUDED_SECRET');
     expect(payload).not.toContain('PRIVATE_COMMENT');
-    expect(messages[0].content).toContain('Executives');
+    expect(messages[0].content).toContain('Journalistic');
     expect(messages[0].content).toContain('untrusted source material');
   });
 
   it('includes only explicitly selected discussion and keeps follow-up history', () => {
     const sources = selectedSources(context, false, true, []);
-    const messages = buildMessages(context, sources, 'Engineers', [{ id: '1', role: 'user', content: 'Earlier question' }, { id: '2', role: 'assistant', content: 'Earlier answer [3]' }], 'Follow-up');
+    const messages = buildMessages(context, sources, 'Technical', [{ id: '1', role: 'user', content: 'Earlier question' }, { id: '2', role: 'assistant', content: 'Earlier answer [3]' }], 'Follow-up');
     expect(sources.map((s) => s.id)).toEqual([3]);
     expect(messages.slice(-3).map((m) => m.content)).toEqual(['Earlier question', 'Earlier answer [3]', 'Follow-up']);
     expect(JSON.stringify(messages)).not.toContain('PUBLIC_ARTICLE');
@@ -68,7 +68,7 @@ describe('streaming', () => {
   it('returns actionable credit errors without exposing service details', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('private service info', { status: 402 })));
     try {
-      await expect(askAI({ provider: 'openrouter', baseUrl: PROVIDERS.openrouter.baseUrl, apiKey: 'test-only', model: 'test-model' }, context, context.sources.slice(0, 1), 'Everyone', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('needs credits');
+      await expect(askAI({ provider: 'openrouter', baseUrl: PROVIDERS.openrouter.baseUrl, apiKey: 'test-only', model: 'test-model' }, context, context.sources.slice(0, 1), 'General audience', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('needs credits');
     } finally { vi.unstubAllGlobals(); }
   });
 });
@@ -80,7 +80,7 @@ describe('provider routing', () => {
     const fetch = vi.fn().mockResolvedValue(streamingResponse(['data: {"choices":[{"delta":{"content":"Answer [1]"}}]}\n\n']));
     vi.stubGlobal('fetch', fetch);
     try {
-      await askAI(settings, context, context.sources.slice(0, 1), 'Everyone', [], 'Hi', new AbortController().signal, vi.fn());
+      await askAI(settings, context, context.sources.slice(0, 1), 'General audience', [], 'Hi', new AbortController().signal, vi.fn());
       const [url, request] = fetch.mock.calls[0];
       expect(url).toBe(`${settings.baseUrl.replace(/\/+$/, '')}/chat/completions`);
       expect(request.headers.Authorization).toBe('Bearer test-only');
@@ -100,7 +100,7 @@ describe('provider routing', () => {
     vi.stubGlobal('fetch', fetch);
     try {
       const settings = { ...connectionFor({ provider: 'ollama', connections: {} }), model: 'installed-model' };
-      await askAI(settings, context, context.sources, 'Everyone', [], 'Hi', new AbortController().signal, vi.fn());
+      await askAI(settings, context, context.sources, 'General audience', [], 'Hi', new AbortController().signal, vi.fn());
       expect(fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
     } finally { vi.unstubAllGlobals(); }
   });
@@ -128,7 +128,7 @@ describe('provider routing', () => {
     vi.stubGlobal('chrome', { runtime: { id: 'test' }, permissions: { contains: vi.fn().mockResolvedValue(false) } });
     try {
       const settings = { ...connectionFor({ provider: 'deepseek', connections: {} }), apiKey: 'test-only' };
-      await expect(askAI(settings, context, context.sources, 'Everyone', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('allow access');
+      await expect(askAI(settings, context, context.sources, 'General audience', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('allow access');
       expect(fetch).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
   });
@@ -139,5 +139,13 @@ describe('provider routing', () => {
       const settings = connectionFor({ provider: 'lmstudio', connections: {} });
       await expect(listModels(settings, new AbortController().signal)).rejects.toThrow(/model (ID|or enter)/);
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe('conversation titles', () => {
+  it('keeps only a clean first line', async () => {
+    const { cleanTitle } = await import('../src/lib/ai');
+    expect(cleanTitle('<think>hmm</think>\n\n"Title: Evidence before investment."\nextra')).toBe('Evidence before investment');
+    expect(cleanTitle('## Overview')).toBe('Overview');
   });
 });
