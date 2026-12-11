@@ -45,14 +45,9 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const fixtureUrl = `http://127.0.0.1:${server.address().port}/article`;
-// Test-only grants replace the toolbar gesture, which browser automation cannot click.
-// The distributable manifest retains activeTab and does not include these grants.
+// The distributable manifest grants http(s) host access, so tests use it unchanged.
 const manifest = JSON.parse(await readFile(join(extension, 'manifest.json'), 'utf8'));
-manifest.host_permissions.push('http://127.0.0.1/*');
-// Pre-grant the mocked official API in the test copy, avoiding a native permission prompt.
-manifest.host_permissions.push('https://api.openai.com/*');
-if (live) manifest.host_permissions.push('https://blog.cloudflare.com/*');
-await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest));
+assert(['https://*/*', 'http://*/*'].every((origin) => manifest.host_permissions.includes(origin)), 'Manifest must grant access to all http(s) sites');
 let executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
 try { await access(executablePath); }
 catch {
