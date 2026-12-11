@@ -47,6 +47,10 @@ Local and custom URLs are editable. Include the server's API path, usually `/v1`
 
 Provider API references: [DeepSeek](https://api-docs.deepseek.com/), [Neuralwatt](https://docs.neuralwatt.com/quickstart), [Command Code](https://commandcode.ai/docs/provider), [Kilo Gateway](https://kilo.ai/docs/gateway), [Ollama](https://docs.ollama.com/api/openai-compatibility), and [LM Studio](https://lmstudio.ai/docs/developer/openai-compat). Available models and subscription access can change; use your account's model catalog to confirm access.
 
+## Appearance
+
+The panel and options page follow your system light or dark setting by default. Use the theme button (monitor, sun, or moon icon) in the panel header or on the options page to choose **System**, **Light**, or **Dark**. The choice is saved on this device and applies to all extension pages. Colors, type (Inter, Inter Tight, JetBrains Mono), code blocks, and dropdowns follow the Cloudflare blog theme; the tokens are in `src/styles.css`.
+
 ## Privacy and data flow
 
 - Page capture and source highlighting happen locally. There is no background crawling, analytics, or automatic AI request.
@@ -132,6 +136,7 @@ These names match llm-grammarly, so publisher credentials can use shared organiz
 
 - `src/App.tsx`: side-panel interface, context controls, chat lifecycle, settings, and citations.
 - `src/SettingsForm.tsx`, `src/options.tsx`, `options.html`: shared provider form and Chrome options page.
+- `src/styles.css`, `src/lib/theme.ts`, `src/ThemeMenu.tsx`: design tokens (light/dark), theme preference, and theme dropdown.
 - `src/lib/settings.ts`: provider presets, per-provider connections, local storage, migration, and optional host access.
 - `src/lib/extract.ts`: article/comment extraction, coverage limits, and passage highlighting.
 - `src/lib/ai.ts`: selected-context filtering, grounding instructions, provider requests, and SSE streaming.
