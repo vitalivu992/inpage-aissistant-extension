@@ -12,7 +12,14 @@ const temporary = await mkdtemp(join(tmpdir(), 'inpage-test-'));
 const extension = join(temporary, 'extension');
 await cp(resolve('dist'), extension, { recursive: true });
 const localRequests = [];
+const titleRequests = [];
 let localModelRequests = 0;
+const isTitleRequest = (body) => body?.messages?.[0]?.content?.startsWith('Name this conversation');
+const until = async (check, message) => {
+  for (let i = 0; i < 100; i++) { const value = await check(); if (value) return value; await new Promise((done) => setTimeout(done, 100)); }
+  throw new Error(message);
+};
+const titleBody = (title) => `data: ${JSON.stringify({ choices: [{ delta: { content: title } }] })}\n\ndata: [DONE]\n\n`;
 const server = createServer(async (req, res) => {
   if (req.url === '/v1/models') {
     localModelRequests++;
@@ -23,8 +30,9 @@ const server = createServer(async (req, res) => {
   if (req.url === '/v1/chat/completions' || req.url === '/slow/v1/chat/completions') {
     let body = '';
     for await (const chunk of req) body += chunk;
-    localRequests.push({ body: JSON.parse(body), authorization: req.headers.authorization });
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (isTitleRequest(JSON.parse(body))) { titleRequests.push(JSON.parse(body)); res.end(titleBody('Local model chat')); return; }
+    localRequests.push({ body: JSON.parse(body), authorization: req.headers.authorization });
     if (req.url.startsWith('/slow/')) {
       res.write('data: {"choices":[{"delta":{"content":"Partial answer before settings change."}}]}\n\n');
       const timeout = setTimeout(() => res.end('data: [DONE]\n\n'), 15_000);
@@ -48,6 +56,7 @@ const fixtureUrl = `http://127.0.0.1:${server.address().port}/article`;
 // The distributable manifest grants http(s) host access, so tests use it unchanged.
 const manifest = JSON.parse(await readFile(join(extension, 'manifest.json'), 'utf8'));
 assert(['https://*/*', 'http://*/*'].every((origin) => manifest.host_permissions.includes(origin)), 'Manifest must grant access to all http(s) sites');
+assert(!manifest.permissions.includes('unlimitedStorage'), 'History fits the default storage quota');
 let executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
 try { await access(executablePath); }
 catch {
@@ -73,6 +82,7 @@ try {
   panel.on('pageerror', (err) => report.errors.push(err.message));
   const payloads = [];
   await panel.route('https://openrouter.ai/api/v1/chat/completions', async (route) => {
+    if (isTitleRequest(route.request().postDataJSON())) { titleRequests.push(route.request().postDataJSON()); await route.fulfill({ status: 200, contentType: 'text/event-stream', body: titleBody('"Evidence-first product decisions."') }); return; }
     payloads.push(route.request().postDataJSON());
     const content = '## Overview\n\nEvidence helps teams make better decisions. [2]\n\n## Key takeaways\n\n- Inspect the source before acting. [4]\n- This unknown citation must not become a source button. [999]\n\n## Implications\n\nStart with a small experiment. [4]';
     await route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n` });
@@ -100,25 +110,55 @@ try {
   await panel.locator('.message.assistant').nth(1).getByRole('heading', { name: 'Overview', exact: true }).waitFor();
   assert(payloads[1].messages.some((m) => m.role === 'assistant' && m.content.includes('Evidence helps')));
   report.checks.push('Follow-up questions retain grounded conversation history');
+  const historyRecord = () => worker.evaluate(async () => { const { history = [] } = await chrome.storage.local.get('history'); const key = `conversation:${history[0]?.id}`; return { history, record: (await chrome.storage.local.get(key))[key] }; });
+  const saved = await until(async () => { const value = await historyRecord(); return value.record?.messages.length === 4 && value.history[0].title === 'Evidence-first product decisions' && value; }, 'Conversation was not saved and named');
+  assert.equal(saved.history.length, 1);
+  assert(saved.history[0].size > JSON.stringify(saved.record).length, 'History records their stored size for the 9 MiB budget');
+  assert.equal(saved.history[0].title, 'Evidence-first product decisions');
+  assert.equal(saved.history[0].domain, '127.0.0.1');
+  assert.equal(titleRequests.length, 1, 'Only a new conversation is named');
+  assert(!JSON.stringify(titleRequests[0]).includes('SHAREABLE_ARTICLE'), 'Naming must not send page passages');
+  await panel.reload();
+  await panel.getByRole('heading', { name: 'Context-first product development' }).waitFor();
+  assert.equal(await panel.locator('.message').count(), 0);
+  await panel.getByRole('button', { name: 'Conversation history', exact: true }).click();
+  await panel.screenshot({ path: join(artifacts, 'history.png'), fullPage: true, animations: 'disabled' });
+  await panel.getByRole('button', { name: 'Evidence-first product decisions', exact: true }).click();
+  await panel.locator('.message.assistant').nth(1).getByRole('heading', { name: 'Overview', exact: true }).waitFor();
+  assert.equal(await panel.locator('.citation').count(), 6, 'Saved citations still open their passages');
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Continue from history');
+  await panel.getByRole('button', { name: 'Send message', exact: true }).click();
+  await panel.locator('.message.assistant').nth(2).getByRole('heading', { name: 'Overview', exact: true }).waitFor();
+  const resumed = JSON.stringify(payloads.at(-1));
+  assert(resumed.includes('What should we do first?') && resumed.includes('SHAREABLE_ARTICLE') && !resumed.includes('PRIVATE_COMMENT'));
+  const continued = await until(async () => { const value = await historyRecord(); return value.record?.messages.length === 6 && value; }, 'Continued conversation was not saved');
+  assert.equal(continued.history.length, 1);
+  assert.equal(continued.record.messages.length, 6);
+  assert.equal(continued.record.title, 'Evidence-first product decisions');
+  assert.equal(titleRequests.length, 1);
+  await panel.getByRole('button', { name: 'New conversation', exact: true }).click();
+  await panel.getByRole('button', { name: 'Give me the big picture' }).waitFor();
+  report.checks.push('Conversations are saved with an AI-generated name, survive closing the panel, and continue from the history menu');
   await panel.getByRole('button', { name: /Manage/ }).click();
   await panel.getByRole('checkbox', { name: /Article · 2/ }).uncheck();
   await panel.getByRole('checkbox', { name: /Comments & discussion/ }).check();
-  await panel.getByRole('button', { name: /Use .* selected passages/ }).click();
+  await panel.getByRole('button', { name: /Manage/ }).click();
+  assert.equal(await panel.locator('.context-drawer').count(), 0, 'Manage toggles the context panel');
   assert.equal(await panel.locator('.message').count(), 0);
   await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('What does the discussion add?');
   await panel.getByRole('button', { name: 'Send message', exact: true }).click();
   await panel.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
-  const changed = JSON.stringify(payloads[2]);
+  const changed = JSON.stringify(payloads.at(-1));
   assert(changed.includes('PRIVATE_COMMENT'));
   assert(!changed.includes('SHAREABLE_ARTICLE'));
   assert(!changed.includes('Evidence helps teams'));
   report.checks.push('Passage exclusions clear old history and apply to the next request; comments require opt-in');
   await page.evaluate(() => { document.querySelector('nav').textContent = 'An unrelated dynamic navigation widget'; });
   await panel.waitForTimeout(1900);
-  assert.equal(await panel.getByText('Page changed. Chat without it, or refresh to include it.').count(), 0);
+  assert.equal(await panel.locator('.stale-notice').count(), 0);
   report.checks.push('Unrelated navigation updates do not invalidate the article context');
   await page.evaluate(() => { document.querySelector('article p').textContent = 'Updated article passage.'; });
-  await panel.getByText('Page changed. Chat without it, or refresh to include it.').waitFor();
+  await panel.locator('.stale-notice').waitFor();
   await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Question while stale');
   assert(await panel.getByRole('button', { name: 'Send message', exact: true }).isEnabled());
   assert.equal(await panel.getByRole('checkbox', { name: 'Include page', exact: true }).isChecked(), false);
@@ -127,18 +167,15 @@ try {
   assert(!JSON.stringify(payloads.at(-1)).includes('UNTRUSTED PAGE CONTEXT'));
   assert(!JSON.stringify(payloads.at(-1)).includes('PRIVATE_COMMENT'));
   assert(!JSON.stringify(payloads.at(-1)).includes(fixtureUrl));
-  await panel.getByText('General answer · no page content used', { exact: true }).waitFor();
+  await panel.getByRole('img', { name: 'General answer · no page content used', exact: true }).first().waitFor();
   await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
   await panel.getByRole('button', { name: /Give me the big picture/ }).waitFor();
   report.checks.push('DOM changes clear page history and allow general chat without sending stale page data; refresh restores page context');
   await page.evaluate(() => { document.querySelector('[hidden]').removeAttribute('hidden'); });
-  await panel.getByText('Page changed. Chat without it, or refresh to include it.').waitFor();
+  await panel.locator('.stale-notice').waitFor();
   await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
   await panel.getByRole('button', { name: /Give me the big picture/ }).waitFor();
   report.checks.push('Revealing hidden content through attributes also invalidates the captured snapshot');
-  await panel.getByRole('button', { name: 'Settings', exact: true }).click();
-  await panel.screenshot({ path: join(artifacts, 'settings.png'), fullPage: true, animations: 'disabled' });
-  await panel.getByRole('button', { name: 'Close settings', exact: true }).click();
   // Remove the mock and verify a real provider error is recoverable in the interface.
   await panel.unroute('https://openrouter.ai/api/v1/chat/completions');
   await panel.route('https://openrouter.ai/api/v1/chat/completions', (route) => route.fulfill({ status: 402, contentType: 'application/json', body: '{}' }));
@@ -160,9 +197,8 @@ try {
   assert(storageBlocked, 'Webpage content scripts must not be able to read provider keys');
   report.checks.push('Existing OpenRouter settings migrate to trusted local storage; content scripts cannot read keys');
 
-  await panel.getByRole('button', { name: 'Settings', exact: true }).click();
   const optionsOpened = browser.waitForEvent('page');
-  await panel.getByRole('link', { name: 'Open full settings' }).click();
+  await panel.getByRole('button', { name: 'Settings', exact: true }).click();
   const options = await optionsOpened;
   options.on('pageerror', (err) => report.errors.push(err.message));
   await options.waitForURL(`chrome-extension://${extensionId}/options.html`);
@@ -184,8 +220,7 @@ try {
   await options.getByLabel('API key', { exact: true }).fill('official-test-key-not-real');
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
-  await panel.getByRole('button', { name: 'Close settings' }).click();
-  await panel.getByText(/When you ask, (selected content is|your messages are) sent to OpenAI/).waitFor();
+  await panel.getByTitle(/When you ask, (selected content is|your messages are) sent to OpenAI/).waitFor();
   await worker.evaluate(() => chrome.storage.session.clear());
   await options.reload();
   assert.equal(await options.getByLabel('AI provider').inputValue(), 'openai');
@@ -200,6 +235,7 @@ try {
 
   let officialRequest;
   await panel.route('https://api.openai.com/v1/chat/completions', async (route) => {
+    if (isTitleRequest(route.request().postDataJSON())) { await route.fulfill({ status: 200, contentType: 'text/event-stream', body: titleBody('Official chat') }); return; }
     officialRequest = { body: route.request().postDataJSON(), authorization: route.request().headers().authorization };
     await route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: {"choices":[{"delta":{"content":"Official provider answer. [2]"}}]}\n\ndata: [DONE]\n\n' });
   });
@@ -226,7 +262,7 @@ try {
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
   await options.screenshot({ path: join(artifacts, 'options.png'), fullPage: true, animations: 'disabled' });
-  await panel.getByText(/When you ask, (selected content is|your messages are) sent to Ollama/).waitFor();
+  await panel.getByTitle(/When you ask, (selected content is|your messages are) sent to Ollama/).waitFor();
   await panel.reload();
   await panel.getByRole('button', { name: /Give me the big picture/ }).click();
   await panel.getByText('A local answer from your selected server.', { exact: false }).waitFor();
@@ -241,7 +277,7 @@ try {
   const generalStart = localRequests.length;
   await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Explain a TypeScript union');
   await panel.getByRole('textbox', { name: 'Ask about this page' }).press('Enter');
-  await panel.getByText('General answer · no page content used', { exact: true }).waitFor();
+  await panel.getByRole('img', { name: 'General answer · no page content used', exact: true }).first().waitFor();
   const generalPayload = JSON.stringify(localRequests[generalStart]);
   assert(!generalPayload.includes('UNTRUSTED PAGE CONTEXT'));
   assert(!generalPayload.includes(fixtureUrl));
@@ -256,18 +292,27 @@ try {
   await panel.getByRole('checkbox', { name: 'Include page', exact: true }).check();
   await panel.getByRole('button', { name: /Manage/ }).click();
   await panel.getByRole('checkbox', { name: /Main article/ }).uncheck();
-  await panel.getByRole('button', { name: 'Continue without page content', exact: true }).click();
+  await panel.getByRole('button', { name: /Manage/ }).click();
   for (const title of ['Give me the big picture', 'Unpack the arguments', 'Read between the lines', 'Make it make sense']) {
     await panel.getByRole('button', { name: title, exact: false }).click();
-    await panel.getByText('General answer · no page content used', { exact: true }).waitFor();
+    await panel.getByRole('img', { name: 'General answer · no page content used', exact: true }).first().waitFor();
     assert(!JSON.stringify(localRequests.at(-1)).includes('UNTRUSTED PAGE CONTEXT'));
     await panel.getByRole('button', { name: 'New conversation', exact: true }).click();
   }
   report.checks.push('All four predefined questions remain clickable when no passages are selected');
+  await panel.getByRole('button', { name: 'Answer audience: General audience', exact: true }).click();
+  await panel.reload();
+  await panel.getByRole('button', { name: 'Answer audience: Journalistic', exact: true }).waitFor();
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Style check');
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).press('Enter');
+  await panel.locator('.answer-meta').first().waitFor();
+  assert(localRequests.at(-1).body.messages[0].content.includes('Journalistic'), 'The remembered answer style is sent');
+  await panel.getByRole('button', { name: 'New conversation', exact: true }).click();
+  report.checks.push('The answer style is remembered after the panel reopens');
 
   await panel.getByRole('button', { name: /Manage/ }).click();
   await panel.getByRole('checkbox', { name: /Main article/ }).check();
-  await panel.getByRole('button', { name: /Use .* selected passages/ }).click();
+  await panel.getByRole('button', { name: /Manage/ }).click();
 
   await options.getByLabel('API base URL').fill(new URL('/slow/v1', fixtureUrl).href);
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
@@ -290,7 +335,7 @@ try {
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
   await panel.getByRole('button', { name: 'Stop answer', exact: true }).waitFor({ state: 'hidden' });
-  await panel.getByText(/When you ask, (selected content is|your messages are) sent to OpenRouter/).waitFor();
+  await panel.getByTitle(/When you ask, (selected content is|your messages are) sent to OpenRouter/).waitFor();
   assert.equal(await panel.locator('.message').count(), 0, 'Changing settings during streaming must not restore old provider history');
   report.checks.push('Changing providers during a streamed answer cancels the request and clears the previous provider history');
   await options.setViewportSize({ width: 320, height: 740 });
@@ -303,6 +348,7 @@ try {
   const freePanel = await browser.newPage();
   let unsupportedRequest;
   await freePanel.route('https://openrouter.ai/api/v1/chat/completions', async (route) => {
+    if (isTitleRequest(route.request().postDataJSON())) { await route.fulfill({ status: 200, contentType: 'text/event-stream', body: titleBody('TypeScript unions') }); return; }
     unsupportedRequest = route.request().postDataJSON();
     await route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: {"choices":[{"delta":{"content":"General chat on an unsupported page."}}]}\n\ndata: [DONE]\n\n' });
   });
@@ -326,7 +372,7 @@ try {
     await page.locator('h1').waitFor();
     await panel.reload();
     await panel.getByRole('heading', { name: /Code Mode/i }).waitFor();
-    await panel.getByRole('combobox', { name: 'Answer audience' }).selectOption('Executives');
+    while (await panel.getByRole('button', { name: 'Answer audience: Journalistic', exact: true }).count() === 0) await panel.getByRole('button', { name: /^Answer audience:/ }).click();
     const startedAt = Date.now();
     await panel.getByRole('button', { name: /Give me the big picture/ }).click();
     await panel.locator('.answer-meta').waitFor({ timeout: 125_000 });
@@ -336,7 +382,7 @@ try {
     const citations = await panel.locator('.citation').count();
     assert(citations > 0, 'Live answer should contain valid page citations');
     await panel.screenshot({ path: join(artifacts, 'live-summary.png'), fullPage: true, animations: 'disabled' });
-    report.liveResult = { model: 'deepseek/deepseek-v4.1-flash-1017', url: page.url(), latencyMs: Date.now() - startedAt, citations, selectedContext: await panel.locator('.context-summary').innerText() };
+    report.liveResult = { model: 'deepseek/deepseek-v4.1-flash-1017', url: page.url(), latencyMs: Date.now() - startedAt, citations, selectedContext: await panel.getByRole('button', { name: /Manage/ }).getAttribute('aria-label') };
     report.checks.push('Live Cloudflare executive summary succeeds with the requested DeepSeek model and valid source citations');
     await worker.evaluate(() => chrome.storage.local.clear());
   }
