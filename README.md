@@ -1,6 +1,6 @@
 # InPage AIssistant
 
-A Chrome side-panel assistant for the page you are reading. Ask questions about an article, a rendered Jira issue, or a Confluence page and its loaded discussion. Answers include clickable passage citations.
+A Chrome side-panel assistant for the page you are reading. Ask questions about an article, a rendered Jira issue, or a Confluence page and its loaded discussion. Page-based answers include clickable passage citations. You can also ask general questions without page content or a text selection.
 
 ## Run it in Chrome
 
@@ -18,9 +18,9 @@ npm run build
 5. Open **Settings**, choose your AI provider, paste its API key, and click **Save settings**. Allow Chrome access to that API host when prompted. OpenAI is selected by default; hosted providers include a default endpoint and model.
 6. Choose **Executives** from the audience menu and click **Give me the big picture**, or type your own question.
 
-Use **Manage** to inspect every captured passage, exclude individual passages, and opt into comments. Click a citation to see its captured text and highlight the passage on the original page. Follow-up questions retain the current page context and conversation. **+** starts a new conversation.
+The page is included automatically when readable content is available; highlighting text is never required. Turn off **Include page** for general chat. Use **Manage** only when you want to inspect captured passages, exclude individual passages, or opt into comments. Click a citation to see its captured text and highlight the passage on the original page. Follow-up questions retain the current page context and conversation. **+** starts a new conversation.
 
-When content changes or you switch tabs, the panel marks the context stale and blocks new requests until you refresh. On a new page, click the toolbar icon to grant temporary page access, then refresh. Refreshing captures a new snapshot, resets passage exclusions, and starts a new conversation. Review the selected passages after refreshing.
+When content changes or you switch tabs, the panel marks the context stale, clears the page conversation, and continues in general chat without sending stale page content or metadata. Refresh to include the page again. On a new page, click the toolbar icon to grant temporary page access, then refresh. Refreshing captures a new snapshot, resets passage exclusions, and starts a new conversation. Review the selected passages after refreshing. If page capture fails or no passages are included, you can still ask general questions.
 
 ## Configure your AI provider
 
@@ -50,9 +50,9 @@ Provider API references: [DeepSeek](https://api-docs.deepseek.com/), [Neuralwatt
 ## Privacy and data flow
 
 - Page capture and source highlighting happen locally. There is no background crawling, analytics, or automatic AI request.
-- Only asking a question sends the selected passages, page title and URL, coverage notes, audience, and current conversation to your selected API server. The panel displays the provider and base URL before sending. Loading models sends only a model-list request and the selected provider's key, if provided.
+- Only asking a question sends the audience and current conversation to your selected API server. When page content is included, the request also contains the selected passages, page title and URL, and coverage notes. General chat omits page content and metadata. The panel displays the provider and base URL before sending. Loading models sends only a model-list request and the selected provider's key, if provided.
 - Comments are excluded by default. Hidden content, navigation, forms, and editable drafts are omitted. Review extracted passages before sending sensitive content.
-- Changing article/comment selection or excluding a passage clears the conversation so previous answers cannot reintroduce excluded context into a follow-up request.
+- Changing page inclusion, article/comment selection, or passage exclusions clears the conversation so previous answers cannot reintroduce excluded context into a follow-up request.
 - API keys are stored in `chrome.storage.local`, restricted to trusted extension contexts. They persist across browser restarts until removed. Storage is not encrypted. Keys are never bundled, synced, included in prompts, or given to content scripts. **Remove API key & clear chat** removes the selected provider's key and clears chats in open panels. Existing OpenRouter session settings migrate on first load after updating, if still present.
 - Chat and page snapshots remain in panel memory and are cleared when the panel is closed. The selected provider and any upstream model provider have their own retention policies. Choosing a local server sends requests to that server; its configuration determines whether inference stays local.
 - Page capture uses `activeTab`. OpenRouter retains its existing host grant; other API hosts use optional permissions requested during setup. The extension does not request access to all websites at installation and has no persistent content scripts.
