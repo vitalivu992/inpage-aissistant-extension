@@ -47,6 +47,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run zip
+      - run: npm run lint:firefox
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       # Gitea's artifact backend uses v3; GitHub.com requires v4 or later.
@@ -145,3 +146,42 @@ jobs:
           EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
           EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
           EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
+
+  firefox:
+    needs: [build, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Rebuild the tested version and its source archive
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          node scripts/version.mjs set "$VERSION"
+          npm run zip
+          # The build is bundled and minified, so AMO review needs the source. Archive the tracked
+          # files as stamped with this version, without committing them.
+          source=$(git -c user.name=release -c user.email=release@localhost stash create)
+          git archive --format=zip -o "artifacts/inpage-aissistant-$VERSION-source.zip" "${source:-HEAD}"
+      # Submits the listed version for review and exits without waiting for approval.
+      # amo-metadata.json is used only when AMO creates the listing on the first submission.
+      - name: Sign and submit to Firefox Add-ons
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -z "$WEB_EXT_API_KEY" ] || [ -z "$WEB_EXT_API_SECRET" ]; then
+            echo "Missing repository secrets: AMO_JWT_ISSUER, AMO_JWT_SECRET"
+            exit 1
+          fi
+          npx web-ext sign --channel listed --source-dir artifacts/firefox --artifacts-dir artifacts/signed \
+            --upload-source-code "artifacts/inpage-aissistant-$VERSION-source.zip" \
+            --amo-metadata scripts/amo-metadata.json --approval-timeout 0
