@@ -13,6 +13,17 @@ const context: PageContext = {
 };
 
 describe('request privacy and grounding', () => {
+  it.each([context, null])('supports general chat without sending page metadata or passages', (page) => {
+    const history = [{ id: '1', role: 'user' as const, content: 'Explain TypeScript' }];
+    const messages = buildMessages(page, [], 'Engineers', history, 'Show me an example');
+    const payload = JSON.stringify(messages);
+    expect(messages).toHaveLength(3);
+    expect(messages[0].content).toContain('Answer general questions');
+    expect(messages[0].content).toContain('Do not invent page details or citations');
+    expect(messages.slice(1).map((m) => m.content)).toEqual(['Explain TypeScript', 'Show me an example']);
+    for (const value of [context.title, context.url, ...context.sources.map((s) => s.text), 'UNTRUSTED PAGE CONTEXT']) expect(payload).not.toContain(value);
+  });
+
   it('never serializes unchecked comments or excluded passages into a request', () => {
     const sources = selectedSources(context, true, false, [2]);
     const messages = buildMessages(context, sources, 'Executives', [], 'Summarize');
