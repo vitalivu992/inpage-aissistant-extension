@@ -1246,3 +1246,19 @@ input[type=checkbox] {
   }
 }
 
+
+/* Long pages */
+.page-coverage {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--tertiary);
+  border-bottom: 1px dashed var(--dashed-border);
+}
+.page-coverage.overloaded,
+.coverage-overloaded {
+  color: var(--warning-text);
+}

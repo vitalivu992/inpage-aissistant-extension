@@ -45,6 +45,50 @@ export async function listModels(settings: Settings, signal: AbortSignal) {
   return [...new Set(ids)].sort();
 }
 
+// Used when neither the provider nor OpenRouter's model list knows the model.
+export const DEFAULT_CONTEXT_TOKENS = 128_000;
+// A full page may fill 80% of the context window, at about 4 characters per token.
+export const fullPageChars = (contextTokens: number) => Math.floor(contextTokens * 0.8 * 4);
+// OpenRouter's public model list (no key) supplies context windows for providers that do not report them, such as Ollama.
+export const CATALOG_URL = 'https://openrouter.ai/api/v1/models';
+
+type ModelInfo = { id?: string; name?: string; context_length?: number; context_window?: number; max_context_length?: number; top_provider?: { context_length?: number } };
+const contextOf = (model?: ModelInfo) => [model?.context_length, model?.context_window, model?.max_context_length, model?.top_provider?.context_length].find((value) => typeof value === 'number' && value > 0);
+const modelList = (result: unknown): ModelInfo[] => {
+  const list = Array.isArray(result) ? result : (result as { data?: unknown; models?: unknown })?.data || (result as { models?: unknown })?.models;
+  return Array.isArray(list) ? list : [];
+};
+
+/** Comparable model name: Ollama "qwen2.5:7b-instruct-q4_K_M" and OpenRouter "qwen/qwen-2.5-7b-instruct" both become "qwen257b". */
+export function modelKey(id: string) {
+  return (id.toLowerCase().replace(/^~/, '').split('/').pop() || '')
+    .replace(/:[a-z]+$/, '')
+    .replace(/[-_.](q\d|iq\d|fp16|bf16|f16|mlx|gguf).*$/, '')
+    .replace(/-(instruct|it|chat|latest)$/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+// Fetched once per panel; the request carries no key, model name, or page data.
+let catalog: Promise<ModelInfo[]> | undefined;
+async function catalogContextTokens(model: string, signal: AbortSignal) {
+  catalog ??= fetch(CATALOG_URL, { credentials: 'omit', signal }).then(async (response) => modelList(await response.json()));
+  const models = await catalog.catch((error) => { catalog = undefined; throw error; });
+  const key = modelKey(model);
+  // Base IDs before variants such as ":batch" or ":free", which can report different limits.
+  const keyed = models.filter((item) => item.id).map((item) => ({ item, key: modelKey(item.id!), variant: item.id!.includes(':') })).sort((a, b) => Number(a.variant) - Number(b.variant));
+  // Exact ID, then the same name, then a longer name of the same family ("qwen3-coder:30b" → "qwen3-coder-30b-a3b-instruct").
+  return contextOf(models.find((item) => item.id === model) || keyed.find((entry) => entry.key === key)?.item || (key ? keyed.find((entry) => entry.key.startsWith(key))?.item : undefined));
+}
+
+/** The model's context window: from the provider's model list, else OpenRouter's, else undefined. */
+export async function modelContextTokens(settings: Settings, signal: AbortSignal): Promise<number | undefined> {
+  const validated = validateSettings(settings);
+  const reported = await apiRequest(validated, '/models', { method: 'GET', signal })
+    .then(async (response) => contextOf(modelList(await response.json()).find((item) => item?.id === validated.model || item?.name === validated.model)))
+    .catch(() => undefined);
+  return reported ?? catalogContextTokens(validated.model, signal).catch(() => undefined);
+}
+
 export function selectedSources(context: PageContext, article: boolean, comments: boolean, excluded: number[]) {
   return context.sources.filter((source) => (source.kind === 'article' ? article : comments) && !excluded.includes(source.id));
 }

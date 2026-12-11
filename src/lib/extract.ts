@@ -61,20 +61,33 @@ export function extractPage(doc: Document = document): PageContext {
     }
   }
   const sources: Source[] = [];
-  let chars = 0;
-  let truncated = false;
   const add = (text: string, kind: Source['kind']) => {
-    if (chars + text.length > 60_000 || sources.length >= 300) { truncated = true; return; }
-    chars += text.length;
     sources.push({ id: sources.length + 1, kind, text, url: passageUrl(doc.URL, text), label: kind === 'article' ? 'Article passage' : 'Discussion comment' });
   };
   [...new Set(texts)].forEach((text) => add(text, 'article'));
   [...new Set(commentTexts)].forEach((text) => add(text, 'comment'));
-  if (truncated) notices.push('This page exceeds the 60,000-character / 300-passage limit. Only the listed passages are available.');
   if (!commentTexts.length) notices.push('No readable comments found. Embedded, collapsed, or unloaded discussions may be unavailable.');
   if (doc.querySelector('iframe')) notices.push('Content inside embedded frames is not included.');
   if (!sources.some((source) => source.kind === 'article')) notices.push('No main article found. This page may be unsupported or still loading.');
   return { title, url: doc.URL, site: new URL(doc.URL).hostname, capturedAt: Date.now(), sources, notices };
+}
+
+// Default share of a page sent to the model. The full-page option raises it for the current page.
+export const PAGE_CHAR_LIMIT = 60_000;
+export const PAGE_PASSAGE_LIMIT = 300;
+
+/** Keeps the passages that fit, in order, and the share of the text they cover (1-100). */
+export function fitSources(sources: Source[], maxChars: number, maxPassages = Infinity) {
+  const kept: Source[] = [];
+  let chars = 0;
+  for (const source of sources) {
+    if (chars + source.text.length > maxChars || kept.length >= maxPassages) continue;
+    chars += source.text.length;
+    kept.push(source);
+  }
+  const total = sources.reduce((n, source) => n + source.text.length, 0);
+  const percent = chars >= total ? 100 : Math.max(1, Math.floor(chars / total * 100));
+  return { sources: kept, percent };
 }
 
 export function highlightPassage(text: string, doc: Document = document): boolean {

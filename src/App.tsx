@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, BookOpen, ChevronRight, Code2, ExternalLink, FileText, Globe2, GraduationCap, Info, Layers3, MoreVertical, Newspaper, Plus, RefreshCw, Settings2, ShieldCheck, Square, Trash2, Users, X } from 'lucide-react';
 import Markdown from 'react-markdown';
-import { askAI, generateTitle, selectedSources } from './lib/ai';
+import { askAI, DEFAULT_CONTEXT_TOKENS, fullPageChars, generateTitle, modelContextTokens, selectedSources } from './lib/ai';
 import { demoContext } from './lib/demo';
+import { fitSources, PAGE_CHAR_LIMIT, PAGE_PASSAGE_LIMIT } from './lib/extract';
 import { deleteConversation, domainOf, fallbackTitle, fromStored, listConversations, loadConversation, renameConversation, saveConversation, snapshotOf, toStored, uniqueTitle } from './lib/history';
 import type { Audience, ChatMessage, Configuration, ConversationSummary, PageContext, Source } from './lib/types';
 import { connectionFor, DEFAULT_CONFIGURATION, destination, isConfigured, loadConfiguration, normalizeConfiguration } from './lib/settings';
@@ -50,6 +51,9 @@ export default function App() {
   const [includePage, setIncludePage] = useState(true);
   const [comments, setComments] = useState(false);
   const [excluded, setExcluded] = useState<number[]>([]);
+  // Sends more than the default share of a long page; resets when the page is read again.
+  const [fullPage, setFullPage] = useState(false);
+  const [modelContext, setModelContext] = useState<{ key: string; tokens?: number }>();
   const [audience, setAudience] = useState<Audience>(loadAudience);
   const [configuration, setConfiguration] = useState<Configuration>(DEFAULT_CONFIGURATION);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
@@ -71,7 +75,15 @@ export default function App() {
   const conversation = useRef<Current | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const availableSources = context ? selectedSources(context, article, comments, excluded) : [];
+  const contextKey = `${settings.baseUrl} ${settings.model}`;
+  const contextTokens = (modelContext?.key === contextKey && modelContext.tokens) || DEFAULT_CONTEXT_TOKENS;
+  const selected = context ? selectedSources(context, article, comments, excluded) : [];
+  // A saved conversation keeps the passages it already used.
+  const fit = snapshot ? { sources: selected, percent: 100 } : fullPage ? fitSources(selected, fullPageChars(contextTokens)) : fitSources(selected, PAGE_CHAR_LIMIT, PAGE_PASSAGE_LIMIT);
+  const availableSources = fit.sources;
+  const listed = new Set([...availableSources.map((source) => source.id), ...excluded]);
+  const overloaded = fullPage && fit.percent < 100;
+  const coverage = overloaded ? `Too large for ${settings.model || 'this model'}: ${fit.percent}% of the page fits` : fit.percent < 100 ? `${fit.percent}% of the page included` : 'Whole page included';
   const sources = includePage && !stale ? availableSources : [];
   const articleCount = context?.sources.filter((s) => s.kind === 'article').length || 0;
   const commentCount = context?.sources.filter((s) => s.kind === 'comment').length || 0;
@@ -85,7 +97,7 @@ export default function App() {
   const resetChat = () => { setMessages([]); setError(''); setActiveSource(null); setCurrent(null); };
 
   const capture = useCallback(async () => {
-    if (!isExtension) { setContext(demoContext); setExcluded([]); setIncludePage(true); setStale(false); setSnapshot(false); resetChat(); return; }
+    if (!isExtension) { setContext(demoContext); setExcluded([]); setFullPage(false); setIncludePage(true); setStale(false); setSnapshot(false); resetChat(); return; }
     setCapturing(true); setError('');
     try {
       const override = Number(new URLSearchParams(location.search).get('tabId')) || undefined;
@@ -97,7 +109,7 @@ export default function App() {
       catch { throw new Error('This page cannot be read. Chrome blocks extensions on some pages, such as the Web Store.'); }
       const result = await chrome.tabs.sendMessage(tab.id, { type: 'CAPTURE' });
       if (!result?.context) throw new Error(result?.error || 'The page could not be read. Please try again.');
-      setContext(result.context); setTabId(tab.id); setExcluded([]); setIncludePage(true); setStale(false); setSnapshot(false); setMessages([]); setActiveSource(null); setCurrent(null);
+      setContext(result.context); setTabId(tab.id); setExcluded([]); setFullPage(false); setIncludePage(true); setStale(false); setSnapshot(false); setMessages([]); setActiveSource(null); setCurrent(null);
     } catch (err) { resetChat(); setStale(true); setSnapshot(false); setError(err instanceof Error ? err.message : 'Could not access this page.'); }
     finally { setCapturing(false); }
   }, []);
@@ -187,7 +199,9 @@ export default function App() {
     const abort = new AbortController(); controller.current = abort;
     const timeout = setTimeout(() => abort.abort('timeout'), 120_000);
     try {
-      const answer = await askAI(settings, context, sources, audience, history, text, abort.signal, (content) => {
+      // Tell the model when part of the page is left out.
+      const sent = context && sources.length && fit.percent < 100 ? { ...context, notices: [...context.notices, `Only about ${fit.percent}% of the page text is included; the rest was left out.`] } : context;
+      const answer = await askAI(settings, sent, sources, audience, history, text, abort.signal, (content) => {
         setMessages((all) => all.map((message) => message.id === id ? { ...message, content } : message));
       });
       // Set the conversation before saving, so a quick follow-up joins it instead of starting another.
@@ -225,6 +239,14 @@ export default function App() {
 
   function changeSelection(change: () => void) {
     change(); setIncludePage(true); resetChat();
+  }
+
+  async function changeFullPage(checked: boolean) {
+    if (checked && modelContext?.key !== contextKey) {
+      const tokens = await modelContextTokens(settings, AbortSignal.timeout(10_000)).catch(() => undefined);
+      setModelContext({ key: contextKey, tokens });
+    }
+    changeSelection(() => setFullPage(checked));
   }
 
   async function showSource(source: Source) {
@@ -302,7 +324,11 @@ export default function App() {
           <span className="drawer-count" title={`${availableSources.length} passages selected. Changing the selection starts a new chat.${context?.notices.length ? `\n\n${context.notices.join('\n')}` : ''}`}>{availableSources.length} <Info size={13} /></span>
           <button className="icon-button" aria-label="Close context" onClick={() => setContextOpen(false)}><X size={16} /></button>
         </div>
-        <div className="passage-list">{context?.sources.filter((s) => s.kind === 'article' ? article : comments).map((source) => <label className={`passage ${excluded.includes(source.id) ? 'excluded' : ''}`} key={source.id}><input type="checkbox" checked={!excluded.includes(source.id)} onChange={(e) => changeSelection(() => setExcluded((ids) => e.target.checked ? ids.filter((id) => id !== source.id) : [...ids, source.id]))} /><span><strong>{source.kind === 'article' ? 'Article' : 'Comment'} · {source.id}</strong><span>{source.text}</span></span></label>)}</div>
+        {(fullPage || fit.percent < 100) && <div className={`page-coverage ${overloaded ? 'overloaded' : ''}`} role="status">
+          <label className="chip-check" title="Include the whole page for this page. Changing this starts a new chat."><input type="checkbox" aria-label="Full page" checked={fullPage} disabled={busy} onChange={(e) => void changeFullPage(e.target.checked)} />Full page</label>
+          <span>{coverage}</span>
+        </div>}
+        <div className="passage-list">{context?.sources.filter((s) => (s.kind === 'article' ? article : comments) && listed.has(s.id)).map((source) => <label className={`passage ${excluded.includes(source.id) ? 'excluded' : ''}`} key={source.id}><input type="checkbox" checked={!excluded.includes(source.id)} onChange={(e) => changeSelection(() => setExcluded((ids) => e.target.checked ? ids.filter((id) => id !== source.id) : [...ids, source.id]))} /><span><strong>{source.kind === 'article' ? 'Article' : 'Comment'} · {source.id}</strong><span>{source.text}</span></span></label>)}</div>
       </aside>}
     </div>
 
@@ -313,7 +339,7 @@ export default function App() {
         <textarea ref={textarea} aria-label="Ask about this page" placeholder={messages.length ? 'Ask a follow-up…' : 'Ask anything…'} value={input} maxLength={8000} rows={1} onChange={(e) => setInput(e.target.value)} disabled={busy} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
         <div className="composer-bar">
           <label className="tool-toggle" title={includePage && sources.length ? 'Page included (changing this starts a new chat)' : 'Page not included (changing this starts a new chat)'}><input type="checkbox" aria-label="Include page" checked={includePage && !stale && Boolean(availableSources.length)} disabled={busy || capturing || stale || !availableSources.length} onChange={(event) => { setIncludePage(event.target.checked); resetChat(); }} /><FileText size={15} /></label>
-          <button type="button" className="tool-button" aria-label={`Manage context: ${sources.length} passages, ${wordCount} words`} aria-expanded={contextOpen} title={`${sources.length} passages · ${wordCount.toLocaleString()} words included. Click to manage.`} disabled={!context || busy} onClick={() => setContextOpen((open) => !open)}><Layers3 size={14} />{sources.length}</button>
+          <button type="button" className="tool-button" aria-label={`Manage context: ${sources.length} passages, ${wordCount} words`} aria-expanded={contextOpen} title={`${sources.length} passages · ${wordCount.toLocaleString()} words included${sources.length && fit.percent < 100 ? ` · ${coverage}` : ''}. Click to manage.`} disabled={!context || busy} onClick={() => setContextOpen((open) => !open)}><Layers3 size={14} />{sources.length}{sources.length > 0 && fit.percent < 100 && <span className={overloaded ? 'coverage-overloaded' : ''}>· {fit.percent}%</span>}</button>
           <button type="button" className="tool-button" aria-label={`Answer audience: ${audience}`} title={`Answer style: ${audience} (click for ${nextAudience.value})`} disabled={busy} onClick={() => { setAudience(nextAudience.value); saveAudience(nextAudience.value); }}><currentAudience.icon size={14} />{currentAudience.short}</button>
           <span className="composer-spacer" />
           <span className="privacy-icon" role="img" aria-label={privacy} title={privacy}><ShieldCheck size={14} /></span>

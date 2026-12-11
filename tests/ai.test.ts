@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { askAI, buildMessages, listModels, readStream, selectedSources } from '../src/lib/ai';
+import { askAI, buildMessages, CATALOG_URL, fullPageChars, listModels, modelContextTokens, modelKey, readStream, selectedSources } from '../src/lib/ai';
 import { connectionFor, PROVIDERS } from '../src/lib/settings';
 import type { PageContext, ProviderId } from '../src/lib/types';
 
@@ -120,6 +120,45 @@ describe('provider routing', () => {
       expect(request.method).toBe('GET');
       expect(request.body).toBeUndefined();
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('reads the configured model context window from the model list', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: [
+      { id: 'other', context_length: 8_000 },
+      { id: 'deepseek/deepseek-v4.1-flash-1017', context_length: 200_000 },
+    ] })));
+    try {
+      const settings = { ...connectionFor({ provider: 'openrouter', connections: {} }), apiKey: 'test-only' };
+      expect(await modelContextTokens(settings, new AbortController().signal)).toBe(200_000);
+      expect(fullPageChars(200_000)).toBe(640_000);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('falls back to OpenRouter\'s public model list for local models, sending no key or model name', async () => {
+    const fetch = vi.fn(async (url: string, _init?: RequestInit) => url === CATALOG_URL
+      ? Response.json({ data: [{ id: 'qwen/qwen3-coder-30b-a3b-instruct', context_length: 262_144 }, { id: 'openai/gpt-oss-20b:batch', context_length: 1 }, { id: 'openai/gpt-oss-20b', context_length: 131_072 }] })
+      : Response.json({ data: [{ id: 'gpt-oss:20b' }, { id: 'qwen3-coder:30b' }, { id: 'unknown-local:7b' }] }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const local = (model: string) => ({ ...connectionFor({ provider: 'ollama', connections: {} }), model });
+      expect(await modelContextTokens(local('gpt-oss:20b'), new AbortController().signal)).toBe(131_072);
+      expect(await modelContextTokens(local('qwen3-coder:30b'), new AbortController().signal)).toBe(262_144);
+      expect(await modelContextTokens(local('unknown-local:7b'), new AbortController().signal)).toBeUndefined();
+      const catalogCalls = fetch.mock.calls.filter(([url]) => url === CATALOG_URL);
+      expect(catalogCalls).toHaveLength(1);
+      expect(catalogCalls[0][1]).toEqual(expect.objectContaining({ credentials: 'omit' }));
+      expect(catalogCalls[0][1]).not.toHaveProperty('headers');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([
+    ['llama3.1:8b', 'meta-llama/llama-3.1-8b-instruct'],
+    ['qwen2.5:7b-instruct-q4_K_M', 'qwen/qwen-2.5-7b-instruct'],
+    ['gemma3:12b', 'google/gemma-3-12b-it'],
+    ['deepseek-flash', '~deepseek/deepseek-flash-latest'],
+    ['gpt-oss:20b', 'openai/gpt-oss-20b:free'],
+  ])('matches local model %s to OpenRouter model %s', (local, openrouter) => {
+    expect(modelKey(local)).toBe(modelKey(openrouter));
   });
 
   it('blocks a request when API host access has been revoked', async () => {

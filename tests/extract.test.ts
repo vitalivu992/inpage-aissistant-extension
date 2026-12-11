@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { extractPage, passageUrl } from '../src/lib/extract';
+import { extractPage, fitSources, PAGE_CHAR_LIMIT, PAGE_PASSAGE_LIMIT, passageUrl } from '../src/lib/extract';
 
 beforeEach(() => { document.body.innerHTML = ''; });
 
@@ -46,13 +46,25 @@ describe('page extraction', () => {
     expect(result.sources.find((s) => s.kind === 'comment')?.text).toContain('privacy documentation');
   });
 
-  it('caps captured content and discloses truncation', () => {
+  it('captures the whole page and fits it to a budget with the share it covers', () => {
     document.body.innerHTML = `<article>${Array.from({ length: 400 }, (_, i) => `<p>Passage ${i}: ${'x'.repeat(200)}</p>`).join('')}</article>`;
     const result = extractPage();
-    expect(result.sources.reduce((n, s) => n + s.text.length, 0)).toBeLessThanOrEqual(60_000);
-    expect(result.sources.length).toBeLessThanOrEqual(300);
-    expect(result.notices.some((n) => n.includes('limit'))).toBe(true);
-    expect(new Set(result.sources.map((s) => s.id)).size).toBe(result.sources.length);
+    expect(result.sources).toHaveLength(400);
+    expect(new Set(result.sources.map((s) => s.id)).size).toBe(400);
+    const fit = fitSources(result.sources, PAGE_CHAR_LIMIT, PAGE_PASSAGE_LIMIT);
+    expect(fit.sources.reduce((n, s) => n + s.text.length, 0)).toBeLessThanOrEqual(PAGE_CHAR_LIMIT);
+    expect(fit.sources.length).toBeLessThanOrEqual(PAGE_PASSAGE_LIMIT);
+    expect(fit.percent).toBeGreaterThan(0);
+    expect(fit.percent).toBeLessThan(100);
+    expect(fitSources(result.sources, Infinity)).toEqual({ sources: result.sources, percent: 100 });
+  });
+
+  it('reports 100% only when every passage fits', () => {
+    const sources = [10, 10, 80].map((length, i) => ({ id: i + 1, kind: 'article' as const, text: 'x'.repeat(length), url: '', label: '' }));
+    expect(fitSources(sources, 100).percent).toBe(100);
+    const partial = fitSources(sources, 99);
+    expect(partial.sources.map((s) => s.id)).toEqual([1, 2]);
+    expect(partial.percent).toBe(20);
   });
 
   it('extracts Confluence content without folding page comments into the article', () => {
