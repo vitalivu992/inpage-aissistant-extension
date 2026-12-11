@@ -1,4 +1,49 @@
-import { API_URL, type Audience, type ChatMessage, type PageContext, type Settings, type Source } from './types';
+import type { Audience, ChatMessage, PageContext, Settings, Source } from './types';
+import { isExtension, permissionOrigin, validateSettings } from './settings';
+
+function requestHeaders(settings: Settings) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+  if (settings.provider === 'clinepass') headers['X-Response-Format'] = 'openai';
+  return headers;
+}
+
+async function apiRequest(settings: Settings, path: string, init: RequestInit) {
+  if (isExtension() && !await chrome.permissions.contains({ origins: [permissionOrigin(settings.baseUrl)] })) throw new Error('Open Settings and save this provider to allow access to its API server.');
+  let response: Response;
+  try {
+    response = await fetch(`${settings.baseUrl}${path}`, { ...init, headers: requestHeaders(settings), credentials: 'omit', redirect: 'error' });
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    throw new Error('Could not reach the AI server. Check the base URL, server status, and network access in Settings.');
+  }
+  if (!response.ok) {
+    const errors: Record<number, string> = {
+      400: 'The server rejected the request. Check that the model supports Chat Completions.',
+      401: 'Your API key was not accepted. Update it in Settings.',
+      402: 'Your AI provider account needs credits. Check your balance or plan and try again.',
+      403: 'The AI provider denied this request. Check your key and model access.',
+      404: 'The API endpoint or model is unavailable. Check the base URL and model ID in Settings.',
+      429: 'The AI service is busy or your quota is exhausted. Wait a moment or check your plan.',
+    };
+    throw new Error(errors[response.status] || `The AI service could not answer (HTTP ${response.status}). Please try again.`);
+  }
+  return response;
+}
+
+export async function listModels(settings: Settings, signal: AbortSignal) {
+  const validated = validateSettings(settings, false);
+  const response = await apiRequest(validated, '/models', { method: 'GET', signal });
+  let result;
+  try { result = await response.json(); } catch { throw new Error('The server did not return a model list. Enter a model ID manually.'); }
+  const models = Array.isArray(result) ? result : result?.data || result?.models;
+  if (!Array.isArray(models)) throw new Error('The server did not return a model list. Enter a model ID manually.');
+  const ids = models.filter((model) => model && (!model.supported_endpoints || Array.isArray(model.supported_endpoints) && model.supported_endpoints.some((endpoint: unknown) => typeof endpoint === 'string' && /\bchat\/completions$/.test(endpoint))))
+    .map((model) => typeof model === 'string' ? model : model.id || model.name)
+    .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()));
+  if (!ids.length) throw new Error('No Chat Completions models were found. Install a local model or enter a supported model ID.');
+  return [...new Set(ids)].sort();
+}
 
 export function selectedSources(context: PageContext, article: boolean, comments: boolean, excluded: number[]) {
   return context.sources.filter((source) => (source.kind === 'article' ? article : comments) && !excluded.includes(source.id));
@@ -45,21 +90,13 @@ export async function readStream(response: Response, onText: (value: string) => 
 }
 
 export async function askAI(settings: Settings, context: PageContext, sources: Source[], audience: Audience, history: ChatMessage[], question: string, signal: AbortSignal, onText: (text: string) => void) {
-  const response = await fetch(API_URL, {
+  const validated = validateSettings(settings);
+  const response = await apiRequest(validated, '/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
-    body: JSON.stringify({ model: settings.model, messages: buildMessages(context, sources, audience, history, question), stream: true, max_tokens: 2400, temperature: 0.3 }),
+    body: JSON.stringify({ model: validated.model, messages: buildMessages(context, sources, audience, history, question), stream: true,
+      ...(validated.provider === 'openai' ? { max_completion_tokens: 8192 } : { max_tokens: 8192 }),
+    }),
     signal,
   });
-  if (!response.ok) {
-    const errors: Record<number, string> = {
-      401: 'Your API key was not accepted. Update it in Settings.',
-      402: 'Your OpenRouter account needs credits. Check your balance and try again.',
-      403: 'The AI provider denied this request. Check your key and model access.',
-      404: 'This model is unavailable. Check the model ID in Settings.',
-      429: 'The AI service is busy. Wait a moment and try again.',
-    };
-    throw new Error(errors[response.status] || `The AI service could not answer (HTTP ${response.status}). Please try again.`);
-  }
   return readStream(response, onText);
 }

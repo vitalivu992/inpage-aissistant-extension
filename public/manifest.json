@@ -6,9 +6,11 @@
   "minimum_chrome_version": "116",
   "permissions": ["activeTab", "scripting", "sidePanel", "storage"],
   "host_permissions": ["https://openrouter.ai/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_title": "Open InPage AIssistant", "default_icon": { "16": "icon-16.png", "32": "icon-32.png" } },
   "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
   "side_panel": { "default_path": "index.html" },
-  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'; connect-src https://openrouter.ai" }
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'self'; connect-src https: http:" }
 }

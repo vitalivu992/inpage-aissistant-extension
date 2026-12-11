@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { askAI, buildMessages, readStream, selectedSources } from '../src/lib/ai';
-import type { PageContext } from '../src/lib/types';
+import { askAI, buildMessages, listModels, readStream, selectedSources } from '../src/lib/ai';
+import { connectionFor, PROVIDERS } from '../src/lib/settings';
+import type { PageContext, ProviderId } from '../src/lib/types';
 
 const context: PageContext = {
   title: 'A test article', url: 'https://example.com/article', site: 'example.com', capturedAt: 1, notices: [],
@@ -56,7 +57,76 @@ describe('streaming', () => {
   it('returns actionable credit errors without exposing service details', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('private service info', { status: 402 })));
     try {
-      await expect(askAI({ apiKey: 'test-only', model: 'test-model' }, context, context.sources.slice(0, 1), 'Everyone', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('needs credits');
+      await expect(askAI({ provider: 'openrouter', baseUrl: PROVIDERS.openrouter.baseUrl, apiKey: 'test-only', model: 'test-model' }, context, context.sources.slice(0, 1), 'Everyone', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('needs credits');
+    } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe('provider routing', () => {
+  it.each(Object.keys(PROVIDERS) as ProviderId[])('routes %s to its own endpoint and keeps the key out of the body', async (provider) => {
+    const settings = { ...connectionFor({ provider, connections: {} }), apiKey: 'test-only', model: 'test-model' };
+    if (provider === 'custom') settings.baseUrl = 'https://custom.example/v1///';
+    const fetch = vi.fn().mockResolvedValue(streamingResponse(['data: {"choices":[{"delta":{"content":"Answer [1]"}}]}\n\n']));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await askAI(settings, context, context.sources.slice(0, 1), 'Everyone', [], 'Hi', new AbortController().signal, vi.fn());
+      const [url, request] = fetch.mock.calls[0];
+      expect(url).toBe(`${settings.baseUrl.replace(/\/+$/, '')}/chat/completions`);
+      expect(request.headers.Authorization).toBe('Bearer test-only');
+      expect(request.credentials).toBe('omit');
+      expect(request.redirect).toBe('error');
+      expect(request.body).not.toContain('test-only');
+      const body = JSON.parse(request.body);
+      expect(body.model).toBe('test-model');
+      expect(body.temperature).toBeUndefined();
+      if (provider === 'openai') { expect(body.max_completion_tokens).toBeGreaterThan(0); expect(body.max_tokens).toBeUndefined(); }
+      if (provider === 'clinepass') expect(request.headers['X-Response-Format']).toBe('openai');
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('supports a local server without sending an Authorization header', async () => {
+    const fetch = vi.fn().mockResolvedValue(streamingResponse(['data: {"choices":[{"delta":{"content":"Local"}}]}\n\n']));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const settings = { ...connectionFor({ provider: 'ollama', connections: {} }), model: 'installed-model' };
+      await askAI(settings, context, context.sources, 'Everyone', [], 'Hi', new AbortController().signal, vi.fn());
+      expect(fetch.mock.calls[0][1].headers.Authorization).toBeUndefined();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('loads models without sending page content and filters incompatible Command Code endpoints', async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: [
+      { id: 'claude-model', supported_endpoints: ['/v1/messages'] },
+      { id: 'chat-model', supported_endpoints: ['/v1/chat/completions'] },
+      { id: 'another-chat-model' }, { id: 'chat-model' },
+    ] }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const settings = { ...connectionFor({ provider: 'commandcode', connections: {} }), apiKey: 'test-only' };
+      expect(await listModels(settings, new AbortController().signal)).toEqual(['another-chat-model', 'chat-model']);
+      const [url, request] = fetch.mock.calls[0];
+      expect(url).toBe(`${PROVIDERS.commandcode.baseUrl}/models`);
+      expect(request.method).toBe('GET');
+      expect(request.body).toBeUndefined();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('blocks a request when API host access has been revoked', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('chrome', { runtime: { id: 'test' }, permissions: { contains: vi.fn().mockResolvedValue(false) } });
+    try {
+      const settings = { ...connectionFor({ provider: 'deepseek', connections: {} }), apiKey: 'test-only' };
+      await expect(askAI(settings, context, context.sources, 'Everyone', [], 'Hi', new AbortController().signal, vi.fn())).rejects.toThrow('allow access');
+      expect(fetch).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each(['not-json-provider-internals', '{"models":[]}', 'null'])('gives a manual model-ID fallback for invalid discovery responses', async (body) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    try {
+      const settings = connectionFor({ provider: 'lmstudio', connections: {} });
+      await expect(listModels(settings, new AbortController().signal)).rejects.toThrow(/model (ID|or enter)/);
     } finally { vi.unstubAllGlobals(); }
   });
 });

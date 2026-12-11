@@ -889,7 +889,8 @@ a {
   font-weight: 550;
   margin: 20px 0 8px;
 }
-.settings-dialog input {
+.settings-dialog input,
+.settings-dialog select {
   border: 1px solid #dbe2d2;
   background: #fefefa;
   border-radius: 7px;
@@ -898,9 +899,105 @@ a {
   font-size: 11px;
   color: #4d6041;
 }
-.settings-dialog input:focus {
+.settings-dialog input:focus,
+.settings-dialog select:focus {
   outline: 2px solid #b2c49e;
   outline-offset: 0;
+}
+.provider-form fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.provider-form input[readonly] {
+  background: #edf1e7;
+}
+.provider-form select + input {
+  margin-top: 8px;
+}
+.key-field,
+.model-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.key-field input {
+  min-width: 0;
+}
+.model-heading {
+  justify-content: space-between;
+  margin-top: 20px;
+  margin-bottom: 8px;
+}
+.model-heading .field-label {
+  margin: 0;
+}
+.secondary-button {
+  background: #e7eddf;
+  color: var(--green);
+  border: 1px solid #d4dfc7;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 11px;
+  flex: none;
+}
+.provider-form > .saved-message,
+.provider-form > .error-message {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+.full-settings-link {
+  margin: 0 0 4px;
+}
+.options-page {
+  max-width: 660px;
+  margin: 32px auto;
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--paper);
+}
+.options-page h1 {
+  font-family: Georgia, serif;
+  font-size: 32px;
+  font-weight: 400;
+  margin: 28px 0 0;
+}
+.options-page .field-help,
+.options-page .privacy-note p {
+  font-size: 12px;
+}
+.options-page .field-label,
+.options-page input,
+.options-page select,
+.options-page .dialog-description {
+  font-size: 14px;
+}
+.setup-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 16px;
+  background: #eaf0e1;
+  border: 1px solid #d4dfc7;
+  border-radius: 8px;
+  text-align: left;
+}
+.setup-notice > span {
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+.setup-notice strong { font-size: 12px; }
+.setup-notice small { font-size: 10px; }
+.privacy-line { overflow-wrap: anywhere; }
+.privacy-line > svg { flex: none; }
+.privacy-note p { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .options-page { margin: 0; padding: 24px 18px; border: 0; border-radius: 0; }
 }
 .field-help {
   font-size: 9px;

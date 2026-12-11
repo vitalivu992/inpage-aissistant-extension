@@ -9,6 +9,7 @@ export type PageContext = {
   notices: string[];
 };
 export type ChatMessage = { id: string; role: 'user' | 'assistant'; content: string; sources?: Source[] };
-export type Settings = { apiKey: string; model: string };
-export const DEFAULT_MODEL = 'deepseek/deepseek-v4.1-flash-1017';
-export const API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+export type ProviderId = 'openai' | 'openrouter' | 'deepseek' | 'neuralwatt' | 'clinepass' | 'commandcode' | 'kilo' | 'ollama' | 'lmstudio' | 'custom';
+export type Connection = { apiKey: string; model: string; baseUrl: string };
+export type Settings = Connection & { provider: ProviderId };
+export type Configuration = { provider: ProviderId; connections: Partial<Record<ProviderId, Connection>> };

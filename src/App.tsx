@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, ExternalLink, FileText, Globe2, Layers3, Leaf, MessageSquare, Plus, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, ExternalLink, FileText, Globe2, Layers3, Leaf, MessageSquare, Plus, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, X } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { askAI, selectedSources } from './lib/ai';
 import { demoContext } from './lib/demo';
-import { DEFAULT_MODEL, type Audience, type ChatMessage, type PageContext, type Settings, type Source } from './lib/types';
+import type { Audience, ChatMessage, Configuration, PageContext, Source } from './lib/types';
+import { connectionFor, DEFAULT_CONFIGURATION, destination, isConfigured, loadConfiguration, normalizeConfiguration } from './lib/settings';
+import SettingsForm from './SettingsForm';
 
 const isExtension = Boolean(globalThis.chrome?.runtime?.id);
 const prompts = [
@@ -24,7 +26,9 @@ export default function App() {
   const [comments, setComments] = useState(false);
   const [excluded, setExcluded] = useState<number[]>([]);
   const [audience, setAudience] = useState<Audience>('Everyone');
-  const [settings, setSettings] = useState<Settings>({ apiKey: '', model: DEFAULT_MODEL });
+  const [configuration, setConfiguration] = useState<Configuration>(DEFAULT_CONFIGURATION);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const settings = connectionFor(configuration);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -64,12 +68,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    loadConfiguration().then(setConfiguration).catch(() => setError('Settings could not be loaded. Open Settings to try again.')).finally(() => setSettingsLoaded(true));
     if (isExtension) {
-      chrome.storage.session.get('settings').then(({ settings: stored }) => { if (stored) setSettings(stored); }).catch(() => setError('Session settings could not be loaded. Re-enter your API key.'));
       void capture();
     }
     return () => controller.current?.abort();
   }, [capture]);
+
+  useEffect(() => {
+    if (!isExtension) return;
+    const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area !== 'local' || !changes.settings) return;
+      controller.current?.abort('settings-changed');
+      setConfiguration(normalizeConfiguration(changes.settings.newValue));
+      resetChat();
+    };
+    chrome.storage.onChanged.addListener(changed);
+    return () => chrome.storage.onChanged.removeListener(changed);
+  }, []);
 
   useEffect(() => {
     if (!isExtension) return;
@@ -107,10 +123,10 @@ export default function App() {
 
   async function submit(question = input) {
     const text = question.trim();
-    if (!text || busy || capturing) return;
+    if (!text || busy || capturing || !settingsLoaded) return;
     if (!context || !sources.length) { setError('Choose at least one passage in Page context before asking.'); setContextOpen(true); return; }
     if (stale) { setError('The page has changed. Refresh the context before asking.'); return; }
-    if (!settings.apiKey) { setInput(text); setSettingsOpen(true); return; }
+    if (!isConfigured(settings)) { setInput(text); setSettingsOpen(true); return; }
     setInput(''); setError(''); setBusy(true);
     const id = crypto.randomUUID();
     const history = messages;
@@ -122,22 +138,11 @@ export default function App() {
         setMessages((current) => current.map((message) => message.id === id ? { ...message, content } : message));
       });
     } catch (err) {
-      const reason = abort.signal.aborted ? (abort.signal.reason === 'timeout' ? 'The request timed out. Please try again.' : 'Answer stopped. You can ask again when ready.') : err instanceof Error ? err.message : 'Could not reach OpenRouter. Check your connection.';
+      const reason = abort.signal.aborted ? (abort.signal.reason === 'timeout' ? 'The request timed out. Please try again.' : 'Answer stopped. You can ask again when ready.') : err instanceof Error ? err.message : 'Could not reach the AI provider. Check your connection.';
       setError(reason);
       // Failed or interrupted output must not become trusted follow-up history.
-      setMessages(history); setInput(text);
+      if (abort.signal.reason !== 'settings-changed') { setMessages(history); setInput(text); }
     } finally { clearTimeout(timeout); controller.current = null; setBusy(false); }
-  }
-
-  async function saveSettings(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const values = new FormData(event.currentTarget);
-    const next = { apiKey: String(values.get('apiKey') || '').trim(), model: String(values.get('model') || DEFAULT_MODEL).trim() };
-    if (!next.model || /[\r\n]/.test(next.apiKey)) return;
-    try {
-      if (isExtension) await chrome.storage.session.set({ settings: next });
-      setSettings(next); setSettingsOpen(false); setSaved(true); setTimeout(() => setSaved(false), 3000);
-    } catch { setError('Settings could not be saved. Please try again.'); }
   }
 
   async function showSource(source: Source) {
@@ -167,10 +172,11 @@ export default function App() {
   return <div className="app-shell">
     <header className="app-header">
       <a className="brand" href="#" onClick={(e) => e.preventDefault()} aria-label="InPage AIssistant"><Brand /><span>inpage<span className="brand-dot">.</span><span className="brand-subtitle">AIssistant</span></span></a>
-      <div className="header-actions"><button className="icon-button" title="New conversation" aria-label="New conversation" disabled={busy || !messages.length} onClick={resetChat}><Plus size={20} /></button><button className="icon-button" aria-label="Settings" title="Settings" disabled={busy} onClick={() => setSettingsOpen(true)}><Settings2 size={19} /></button></div>
+      <div className="header-actions"><button className="icon-button" title="New conversation" aria-label="New conversation" disabled={busy || !messages.length} onClick={resetChat}><Plus size={20} /></button><button className="icon-button" aria-label="Settings" title="Settings" disabled={busy || !settingsLoaded} onClick={() => setSettingsOpen(true)}><Settings2 size={19} /></button></div>
     </header>
 
     <main className={`main ${messages.length ? 'has-messages' : ''}`}>
+      {settingsLoaded && !isConfigured(settings) && <button className="setup-notice" onClick={() => setSettingsOpen(true)}><Settings2 size={16} /><span><strong>Connect an AI provider</strong><small>Add your API key or connect a local model to start.</small></span><ChevronRight size={16} /></button>}
       <div className="page-section">
         <div className="eyebrow"><span className="live-dot" />{isExtension ? 'YOUR CURRENT PAGE' : 'BROWSER PREVIEW'}<span className="local-label"><ShieldCheck size={12} /> Read locally</span></div>
         <div className="page-card">
@@ -202,13 +208,13 @@ export default function App() {
 
     <footer className="composer-area">
       {error && <div className="error-message" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={14} /></button></div>}
-      {saved && <div className="saved-message" role="status"><Check size={14} /> Settings saved for this browser session.</div>}
+      {saved && <div className="saved-message" role="status"><Check size={14} /> {isExtension ? 'Settings saved on this device.' : 'Settings saved in preview memory.'}</div>}
       <div className="composer-options"><label>Tailor answers for <span className="audience-select"><select aria-label="Answer audience" value={audience} disabled={busy} onChange={(e) => setAudience(e.target.value as Audience)}><option>Everyone</option><option>Executives</option><option>Engineers</option></select><ChevronDown size={12} /></span></label>{!isExtension && <span className="preview-pill">Preview</span>}</div>
       <form className={`composer ${busy ? 'is-busy' : ''}`} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <textarea ref={textarea} aria-label="Ask about this page" placeholder={messages.length ? 'Keep the conversation going…' : 'What would you like to know about this page?'} value={input} maxLength={8000} rows={2} onChange={(e) => setInput(e.target.value)} disabled={busy} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
-        <div className="composer-bottom"><span><span className="context-status-dot" />{busy ? 'Sending selected context to OpenRouter' : `${article && comments ? 'Article & discussion' : article ? 'Article context' : comments ? 'Discussion context' : 'No context'}${sources.length ? ' ready' : ' · choose passages'}`}</span>{busy ? <button type="button" className="send-button stop-button" aria-label="Stop answer" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" disabled={!input.trim() || !sources.length || capturing || stale}><ArrowUp size={19} /></button>}</div>
+        <div className="composer-bottom"><span><span className="context-status-dot" />{busy ? `Sending selected context to ${destination(settings)}` : `${article && comments ? 'Article & discussion' : article ? 'Article context' : comments ? 'Discussion context' : 'No context'}${sources.length ? ' ready' : ' · choose passages'}`}</span>{busy ? <button type="button" className="send-button stop-button" aria-label="Stop answer" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" disabled={!input.trim() || !sources.length || capturing || stale || !settingsLoaded}><ArrowUp size={19} /></button>}</div>
       </form>
-      <p className="privacy-line"><ShieldCheck size={12} />Selected content is sent to OpenRouter when you ask.</p>
+      <p className="privacy-line"><ShieldCheck size={12} /><span>When you ask, selected content is sent to {destination(settings)}.</span></p>
       <div className="footer-line"><span>Stay curious. Stay in context.</span><span>INPAGE <span className="version">v0.1</span></span></div>
     </footer>
 
@@ -224,11 +230,9 @@ export default function App() {
 
     {settingsOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSettingsOpen(false); }}><section className="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={(e) => { if (e.key === 'Escape') setSettingsOpen(false); }}>
       <div className="dialog-header"><div><span className="eyebrow">MAKE YOURSELF AT HOME</span><h2 id="settings-title">Your AI, your way.</h2></div><button className="icon-button" aria-label="Close settings" onClick={() => setSettingsOpen(false)}><X size={19} /></button></div>
-      <p className="dialog-description">Connect OpenRouter to start a conversation with this page.</p>
-      <form onSubmit={(e) => void saveSettings(e)}><label className="field-label" htmlFor="api-key">OpenRouter API key</label><input autoFocus id="api-key" name="apiKey" type="password" placeholder="sk-or-…" defaultValue={settings.apiKey} autoComplete="off" spellCheck={false} required /><p className="field-help">Stored only for this browser session, with access restricted to extension pages. Never shared with the webpage.</p><label className="field-label" htmlFor="model">Model ID</label><input id="model" name="model" defaultValue={settings.model} required spellCheck={false} /><a className="settings-link" href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">Get an OpenRouter key <ExternalLink size={12} /></a>
-      <div className="privacy-note"><ShieldCheck size={19} /><p>Only your selected passages, questions, and chat history are sent when you ask. OpenRouter and its model provider process that content. Comments are excluded by default. No analytics.</p></div>
-      <button className="primary-button" type="submit">Save & get curious <ArrowRight size={16} /></button></form>
-      {settings.apiKey && <button className="forget-button" onClick={async () => { if (isExtension) await chrome.storage.session.remove('settings'); setSettings({ apiKey: '', model: DEFAULT_MODEL }); setSettingsOpen(false); resetChat(); }}>Remove API key & clear chat</button>}
+      <p className="dialog-description">Choose a provider and add your API key, or connect a local model.</p>
+      <a className="settings-link full-settings-link" href={isExtension ? chrome.runtime.getURL('options.html') : '/options.html'} target="_blank" rel="noreferrer" onClick={isExtension ? (event) => { event.preventDefault(); void chrome.runtime.openOptionsPage(); } : undefined}>Open full settings <ExternalLink size={12} /></a>
+      <SettingsForm configuration={configuration} onSave={(next) => { setConfiguration(next); resetChat(); setSettingsOpen(false); setSaved(true); setTimeout(() => setSaved(false), 3000); }} />
     </section></div>}
 
     {activeSource && <div className="source-sheet" role="dialog" aria-modal="false" aria-labelledby="source-title"><div className="source-sheet-header"><span id="source-title"><BookOpen size={14} />Source {activeSource.id} · {activeSource.kind === 'article' ? 'Article passage' : 'Comment'}</span><button className="icon-button" aria-label="Close source" onClick={() => setActiveSource(null)}><X size={17} /></button></div><blockquote>{activeSource.text}</blockquote>{sourceHint && <p className="field-help">{sourceHint}</p>}<a href={activeSource.url} target="_blank" rel="noreferrer">Open passage on the page <ExternalLink size={12} /></a></div>}
