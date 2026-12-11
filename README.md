@@ -15,22 +15,47 @@ npm run build
 2. Click **Load unpacked** and select this project's **dist** folder.
 3. Pin **InPage AIssistant** to your Chrome toolbar.
 4. Open a page, for example <https://blog.cloudflare.com/code-mode/>, and click the extension icon.
-5. Open **Settings**, paste your OpenRouter API key, and save. The default model is `deepseek/deepseek-v4.1-flash-1017`.
+5. Open **Settings**, choose your AI provider, paste its API key, and click **Save settings**. Allow Chrome access to that API host when prompted. OpenAI is selected by default; hosted providers include a default endpoint and model.
 6. Choose **Executives** from the audience menu and click **Give me the big picture**, or type your own question.
 
 Use **Manage** to inspect every captured passage, exclude individual passages, and opt into comments. Click a citation to see its captured text and highlight the passage on the original page. Follow-up questions retain the current page context and conversation. **+** starts a new conversation.
 
 When content changes or you switch tabs, the panel marks the context stale and blocks new requests until you refresh. On a new page, click the toolbar icon to grant temporary page access, then refresh. Refreshing captures a new snapshot, resets passage exclusions, and starts a new conversation. Review the selected passages after refreshing.
 
+## Configure your AI provider
+
+Right-click the extension icon and choose **Options**, or go to `chrome://extensions` → **InPage AIssistant** → **Details** → **Extension options**. The side panel also has a **Settings** button and an **Open full settings** link. After updating an unpacked installation, click **Reload** in `chrome://extensions` to register the new options page and permissions.
+
+| Provider | API base URL | Setup |
+| --- | --- | --- |
+| OpenAI (official) | `https://api.openai.com/v1` | Paste an OpenAI API key. Default: `gpt-4.1-mini`. ChatGPT subscriptions do not include API credits. |
+| OpenRouter | `https://openrouter.ai/api/v1` | Paste an OpenRouter key. Default: `deepseek/deepseek-v4.1-flash-1017`. |
+| DeepSeek | `https://api.deepseek.com` | Paste a DeepSeek key. Default: `deepseek-flash`. |
+| Neuralwatt | `https://api.neuralwatt.com/v1` | Paste a Neuralwatt key. Default: `glm-5.3`. |
+| ClinePass (Cline) | `https://api.cline.bot/api/v1` | Paste a Cline key with an active pass. Default: `cline-pass/deepseek-v4.1-flash`. |
+| Command Code | `https://api.commandcode.ai/provider/v1` | Paste a key with Provider API access or credits. Default: `deepseek/deepseek-v4-flash`. |
+| Kilo Gateway (Kilo Code) | `https://ai-gateway.kilo.ai/api/v1` | Paste a Kilo Gateway key. Default: `anthropic/claude-sonnet-4.5`. |
+| Ollama | `http://localhost:11434/v1` | Start Ollama and install a model. Click **Load models**, select a model, then save. No key required locally. |
+| LM Studio | `http://localhost:1234/v1` | Start the server in the Developer tab. Load/select a model and save. A key is optional unless authentication is enabled. |
+| Custom (OpenAI-compatible) | Your server's base URL | Enter a base URL and model ID; add a key only if the server requires one. |
+
+Each provider keeps its own key and model. Switching providers restores its saved values; click **Save settings** to make it active. Settings changes apply to open panels and clear chat history. Requests go only to the selected provider; there is no automatic provider fallback.
+
+**Load models** makes a `GET /models` request without sending page content or starting a chat. Model IDs remain editable if discovery is unsupported or a model is missing. Cline's catalog can list pay-as-you-go models that use Cline credits rather than your pass; use a `cline-pass/` model for ClinePass. Command Code models that declare no Chat Completions endpoint are filtered from discovery. Claude models on Command Code require its Anthropic API and cannot use this extension's Chat Completions transport.
+
+Local and custom URLs are editable. Include the server's API path, usually `/v1`, without `/models` or `/chat/completions`. Use HTTPS for a remote server. Chrome requests access to the selected API host when saving or loading models; denied or revoked access blocks requests. Chrome host permissions apply to all ports on that host. If a local request fails, check that the server is running, its address and model ID are correct, and Chrome has granted host/local-network access.
+
+Provider API references: [DeepSeek](https://api-docs.deepseek.com/), [Neuralwatt](https://docs.neuralwatt.com/quickstart), [Command Code](https://commandcode.ai/docs/provider), [Kilo Gateway](https://kilo.ai/docs/gateway), [Ollama](https://docs.ollama.com/api/openai-compatibility), and [LM Studio](https://lmstudio.ai/docs/developer/openai-compat). Available models and subscription access can change; use your account's model catalog to confirm access.
+
 ## Privacy and data flow
 
 - Page capture and source highlighting happen locally. There is no background crawling, analytics, or automatic AI request.
-- Only asking a question sends the selected passages, page title and URL, coverage notes, audience, and current conversation to OpenRouter and the model provider. The panel displays this destination before sending.
+- Only asking a question sends the selected passages, page title and URL, coverage notes, audience, and current conversation to your selected API server. The panel displays the provider and base URL before sending. Loading models sends only a model-list request and the selected provider's key, if provided.
 - Comments are excluded by default. Hidden content, navigation, forms, and editable drafts are omitted. Review extracted passages before sending sensitive content.
 - Changing article/comment selection or excluding a passage clears the conversation so previous answers cannot reintroduce excluded context into a follow-up request.
-- The API key is stored in `chrome.storage.session`, restricted to trusted extension contexts. It is never bundled, synced, included in prompts, or given to content scripts. Closing the browser or reloading the extension clears it. **Remove API key & clear chat** clears it immediately.
-- Chat and page snapshots remain in panel memory and are cleared when the panel is closed. OpenRouter and the chosen provider have their own retention policies.
-- Page access uses `activeTab`; the only persistent host permission is `https://openrouter.ai/*`. There is no permission to read all websites.
+- API keys are stored in `chrome.storage.local`, restricted to trusted extension contexts. They persist across browser restarts until removed. Storage is not encrypted. Keys are never bundled, synced, included in prompts, or given to content scripts. **Remove API key & clear chat** removes the selected provider's key and clears chats in open panels. Existing OpenRouter session settings migrate on first load after updating, if still present.
+- Chat and page snapshots remain in panel memory and are cleared when the panel is closed. The selected provider and any upstream model provider have their own retention policies. Choosing a local server sends requests to that server; its configuration determines whether inference stays local.
+- Page capture uses `activeTab`. OpenRouter retains its existing host grant; other API hosts use optional permissions requested during setup. The extension does not request access to all websites at installation and has no persistent content scripts.
 
 ## Coverage and limits
 
@@ -58,7 +83,7 @@ Browser tests require Playwright Chromium. Install it with `npx playwright insta
 
 The live test reads `OPENROUTER_API_KEY` from the environment or `~/.linhvu` without printing it. It sends the public Cloudflare article to the requested model and incurs normal API usage. No key is copied into this project. Test profiles are temporary and removed when the runner exits. Screenshots and reports are written to the ignored `artifacts/` folder.
 
-The test runner copies the built extension into a temporary folder and grants **only that copy** access to the local fixture and, for live tests, the Cloudflare origin. These grants substitute for the physical toolbar click; the distributable manifest retains `activeTab`.
+The test runner copies the built extension into a temporary folder and grants **only that copy** access to the local fixture, the mocked OpenAI origin, and, for live tests, the Cloudflare origin. These grants substitute for the physical toolbar click and native permission prompt; the distributable manifest retains `activeTab` and optional API-host access. Browser tests cover the options page, provider switching, legacy-key migration, trusted storage, key removal, and a real local HTTP server for model discovery and streamed chat. Hosted requests are mocked unless `--live` is used; individual hosted accounts and coding subscriptions have not been tested live.
 
 ## Build and publish workflows
 
@@ -106,6 +131,8 @@ These names match llm-grammarly, so publisher credentials can use shared organiz
 ## Structure
 
 - `src/App.tsx`: side-panel interface, context controls, chat lifecycle, settings, and citations.
+- `src/SettingsForm.tsx`, `src/options.tsx`, `options.html`: shared provider form and Chrome options page.
+- `src/lib/settings.ts`: provider presets, per-provider connections, local storage, migration, and optional host access.
 - `src/lib/extract.ts`: article/comment extraction, coverage limits, and passage highlighting.
 - `src/lib/ai.ts`: selected-context filtering, grounding instructions, provider requests, and SSE streaming.
 - `src/content.ts`: on-demand capture and DOM change notifications in an isolated content script.
