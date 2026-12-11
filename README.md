@@ -90,7 +90,8 @@ npm run dev         # Browser preview, sample context; no access to other tabs
 npm run check       # Unit tests, type checking, production build
 npm run test:e2e    # Packaged Chromium extension; deterministic mocked AI
 npm run test:live   # Same tests plus the real Cloudflare page and OpenRouter model
-npm run zip         # Build a versioned Chromium ZIP for Chrome and Edge
+npm run zip         # Build versioned ZIPs: Chromium (Chrome, Edge) and Firefox
+npm run lint:firefox # Validate the Firefox package with web-ext lint (run after zip)
 ```
 
 The browser preview is labeled and uses original sample content. It can make a real AI request if you enter a key; in preview, the key stays in memory only. Vite development code cannot run as a Manifest V3 extension; load the production build for page capture.
@@ -107,15 +108,22 @@ The workflows are in `.github/workflows`, following the release model used by ll
 
 | Event | Version | Result |
 | --- | --- | --- |
-| Pull request into `master` or `main` | Current source version | Unit tests, production build, Chromium browser tests, and ZIP validation. No tag or publishing. |
-| Push to `master` or `main` | Next patch from the highest stable `vX.Y.Z` tag | Test, package, upload the ZIP artifact, tag the tested commit, and submit to Chrome and Edge. |
+| Pull request into `master` or `main` | Current source version | Unit tests, production build, Chromium browser tests, ZIP validation, and Firefox `web-ext lint`. No tag or publishing. |
+| Push to `master` or `main` | Next patch from the highest stable `vX.Y.Z` tag | Test, package, upload the ZIP artifacts, tag the tested commit, and submit to Chrome, Edge, and Firefox. |
 | Actions → **release** → **Run workflow** on `master` or `main` | Next minor, patch reset to zero | The same release and store submissions. Manual runs on other branches are skipped. |
 
 Without an existing version tag, the current `package.json` version is the starting point: `0.1.0` becomes `0.1.1` for a branch push or `0.2.0` for a manual release. CI stamps `package.json`, `package-lock.json`, and `public/manifest.json` in its working copy. The tag records the release version; no version-bump commit is created. Version components must be between 0 and 65535.
 
-`npm run zip` produces `artifacts/packages/inpage-aissistant-<version>-chromium.zip`, with `manifest.json` at the archive root. This package targets Chrome and Edge, which support the current `chrome.sidePanel` implementation. Firefox requires a sidebar API adaptation before it can have a working package.
+`npm run zip` produces two packages in `artifacts/packages/`, each with `manifest.json` at the archive root:
 
-Chrome and Edge publish in independent jobs after the build and tag jobs succeed. If a store submission fails, add or correct its secrets and **re-run that failed job**. It rebuilds the exact selected version from the original commit instead of downloading a previous attempt's artifact. Store review and approval happen after submission; a successful job does not mean the update is already available to users. Check the store dashboard before retrying a submission that timed out.
+- `inpage-aissistant-<version>-chromium.zip` for Chrome and Edge, which open the panel with `chrome.sidePanel`.
+- `inpage-aissistant-<version>-firefox.zip` (unpacked copy in `artifacts/firefox/`) for Firefox Add-ons. It holds the same build with a generated Firefox manifest: the panel is a `sidebar_action` that the toolbar icon toggles, the background runs as an event page instead of a service worker, and `browser_specific_settings.gecko` sets the add-on ID `inpage-aissistant@lvsoftwares` (permanent once on AMO), Firefox 142 or later, and the data collection disclosure (`websiteContent`, `browsingActivity`).
+
+Firefox has no `storage.setAccessLevel`, so there the stored API keys and history are not restricted to trusted extension contexts. The extension's own on-demand content script is the only one it injects, and it does not read storage. Browser tests run in Chromium only; the Firefox package is checked with `web-ext lint`.
+
+Chrome, Edge, and Firefox publish in independent jobs after the build and tag jobs succeed. If a store submission fails, add or correct its secrets and **re-run that failed job**. It rebuilds the exact selected version from the original commit instead of downloading a previous attempt's artifact. Store review and approval happen after submission; a successful job does not mean the update is already available to users. Check the store dashboard before retrying a submission that timed out. AMO rejects a version number it already has, so if the Firefox job failed after the upload, check the AMO developer hub first.
+
+The Firefox job signs with `web-ext sign --channel listed` and does not wait for approval. Because the panel is bundled and minified, the job also uploads a source archive: the tracked files at the release commit, with the stamped version. AMO reviewers rebuild it with Node 22: `npm ci && npm run zip`, then compare `artifacts/firefox/` with the submitted package.
 
 ### Gitea setup
 
@@ -129,7 +137,7 @@ Allow the tag job's repository token to write contents and create release tags. 
 
 ### Store setup and repository secrets
 
-Create the initial extension listing and upload the first ZIP manually in each store before enabling automated updates. Complete the store listing, screenshots, and privacy disclosures. The APIs update existing listings: [Chrome Web Store prerequisites](https://developer.chrome.com/docs/webstore/using-api#prerequisites) and [Edge Add-ons setup](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
+Create the initial extension listing and upload the first ZIP manually in Chrome and Edge before enabling automated updates. Firefox can create its listing from CI: the first `web-ext sign` uses `scripts/amo-metadata.json` (category, summary, and license `all-rights-reserved`); complete the AMO listing and privacy policy afterwards. Complete the store listing, screenshots, and privacy disclosures. The APIs update existing listings: [Chrome Web Store prerequisites](https://developer.chrome.com/docs/webstore/using-api#prerequisites) and [Edge Add-ons setup](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
 
 Configure these **Actions secrets** in the Gitea or GitHub repository:
 
@@ -141,8 +149,10 @@ Configure these **Actions secrets** in the Gitea or GitHub repository:
 | Edge | `EDGE_CLIENT_ID` | Client ID from Partner Center → Microsoft Edge → Publish API. |
 | Edge | `EDGE_API_KEY` | API key from the same page; renew it before expiry. |
 | Edge | `EDGE_PRODUCT_ID` | The existing InPage AIssistant product's ID from Partner Center. |
+| Firefox | `AMO_JWT_ISSUER` | JWT issuer from [addons.mozilla.org/developers/addon/api/key](https://addons.mozilla.org/developers/addon/api/key/). |
+| Firefox | `AMO_JWT_SECRET` | JWT secret from the same page. |
 
-These names match llm-grammarly, so publisher credentials can use shared organization secrets. Listing IDs must identify this extension. Every release attempts both stores; a missing store secret fails that store's job with the missing names. Publishing credentials are available only to the submission step and are never included in the build or ZIP. CI uses mocked AI requests and does not require an OpenRouter key.
+These names match llm-grammarly, so publisher credentials can use shared organization secrets. Listing IDs must identify this extension. Every release attempts all three stores; a missing store secret fails that store's job with the missing names. Publishing credentials are available only to the submission step and are never included in the build or ZIP. CI uses mocked AI requests and does not require an OpenRouter key.
 
 ## Structure
 
@@ -153,9 +163,9 @@ These names match llm-grammarly, so publisher credentials can use shared organiz
 - `src/lib/extract.ts`: article/comment extraction, coverage limits, and passage highlighting.
 - `src/lib/ai.ts`: selected-context filtering, grounding instructions, provider requests, and SSE streaming.
 - `src/content.ts`: on-demand capture and DOM change notifications in an isolated content script.
-- `src/background.ts`: Chrome side-panel action and storage access setup.
+- `src/background.ts`: side-panel action (Chrome, Edge), sidebar toggle (Firefox), and storage access setup.
 - `public/manifest.json`: Manifest V3 permissions and entry points.
 - `tests/`: extraction, privacy boundary, follow-up context, and streaming tests.
 - `scripts/e2e.mjs`: packaged-extension browser and optional live integration tests.
-- `scripts/version.mjs`, `scripts/package.mjs`, `scripts/publish.mjs`: CI version stamping, Chromium ZIP packaging, and store submissions.
+- `scripts/version.mjs`, `scripts/package.mjs`, `scripts/publish.mjs`: CI version stamping, Chromium and Firefox ZIP packaging, and Chrome and Edge submissions. `scripts/amo-metadata.json`: listing metadata for the first Firefox Add-ons submission.
 - `.github/workflows/`: Gitea-compatible pull-request checks and automatic releases.
