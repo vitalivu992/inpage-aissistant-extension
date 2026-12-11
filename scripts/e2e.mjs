@@ -11,7 +11,29 @@ await mkdir(artifacts, { recursive: true });
 const temporary = await mkdtemp(join(tmpdir(), 'inpage-test-'));
 const extension = join(temporary, 'extension');
 await cp(resolve('dist'), extension, { recursive: true });
-const server = createServer((_req, res) => {
+const localRequests = [];
+let localModelRequests = 0;
+const server = createServer(async (req, res) => {
+  if (req.url === '/v1/models') {
+    localModelRequests++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'installed-local-model' }] }));
+    return;
+  }
+  if (req.url === '/v1/chat/completions' || req.url === '/slow/v1/chat/completions') {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    localRequests.push({ body: JSON.parse(body), authorization: req.headers.authorization });
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (req.url.startsWith('/slow/')) {
+      res.write('data: {"choices":[{"delta":{"content":"Partial answer before settings change."}}]}\n\n');
+      const timeout = setTimeout(() => res.end('data: [DONE]\n\n'), 15_000);
+      res.on('close', () => clearTimeout(timeout));
+      return;
+    }
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'A local answer from your selected server. [2]' } }] })}\n\ndata: [DONE]\n\n`);
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'text/html' });
   res.end(`<!doctype html><html><head><title>Context-first product development</title></head><body>
     <nav>PRIVATE_NAVIGATION</nav><article><h1>Context-first product development</h1>
@@ -27,6 +49,8 @@ const fixtureUrl = `http://127.0.0.1:${server.address().port}/article`;
 // The distributable manifest retains activeTab and does not include these grants.
 const manifest = JSON.parse(await readFile(join(extension, 'manifest.json'), 'utf8'));
 manifest.host_permissions.push('http://127.0.0.1/*');
+// Pre-grant the mocked official API in the test copy, avoiding a native permission prompt.
+manifest.host_permissions.push('https://api.openai.com/*');
 if (live) manifest.host_permissions.push('https://blog.cloudflare.com/*');
 await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest));
 let executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
@@ -123,11 +147,116 @@ try {
   report.checks.push('Provider errors restore the unsent question and keep failed output out of history');
   await panel.unroute('https://openrouter.ai/api/v1/chat/completions');
 
+  assert.deepEqual(manifest.options_ui, { page: 'options.html', open_in_tab: true });
+  const migrated = await worker.evaluate(() => chrome.storage.local.get('settings'));
+  assert.equal(migrated.settings.provider, 'openrouter');
+  assert.equal(migrated.settings.connections.openrouter.apiKey, 'test-key-not-real');
+  assert.equal(await worker.evaluate(async () => (await chrome.storage.session.get('settings')).settings), undefined);
+  const [{ result: storageBlocked }] = await worker.evaluate((id) => chrome.scripting.executeScript({ target: { tabId: id }, func: async () => {
+    try { await chrome.storage.local.get('settings'); return false; } catch { return true; }
+  } }), tabId);
+  assert(storageBlocked, 'Webpage content scripts must not be able to read provider keys');
+  report.checks.push('Existing OpenRouter settings migrate to trusted local storage; content scripts cannot read keys');
+
+  await panel.getByRole('button', { name: 'Settings', exact: true }).click();
+  const optionsOpened = browser.waitForEvent('page');
+  await panel.getByRole('link', { name: 'Open full settings' }).click();
+  const options = await optionsOpened;
+  options.on('pageerror', (err) => report.errors.push(err.message));
+  await options.waitForURL(`chrome-extension://${extensionId}/options.html`);
+  await options.getByLabel('AI provider').waitFor();
+  assert.equal(await options.getByLabel('AI provider').inputValue(), 'openrouter');
+  for (const [provider, baseUrl] of [
+    ['openai', 'https://api.openai.com/v1'], ['deepseek', 'https://api.deepseek.com'],
+    ['neuralwatt', 'https://api.neuralwatt.com/v1'], ['clinepass', 'https://api.cline.bot/api/v1'],
+    ['commandcode', 'https://api.commandcode.ai/provider/v1'], ['kilo', 'https://ai-gateway.kilo.ai/api/v1'],
+    ['ollama', 'http://localhost:11434/v1'], ['lmstudio', 'http://localhost:1234/v1'], ['custom', ''],
+  ]) {
+    await options.getByLabel('AI provider').selectOption(provider);
+    assert.equal(await options.getByLabel('API base URL').inputValue(), baseUrl);
+    assert.equal(await options.getByLabel('API key', { exact: false }).inputValue(), '');
+  }
+  report.checks.push('Chrome opens the real options page from the panel; all requested provider presets have separate credentials');
+
+  await options.getByLabel('AI provider').selectOption('openai');
+  await options.getByLabel('API key', { exact: true }).fill('official-test-key-not-real');
+  await options.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
+  await panel.getByRole('button', { name: 'Close settings' }).click();
+  await panel.getByText(/When you ask, selected content is sent to OpenAI/).waitFor();
+  await worker.evaluate(() => chrome.storage.session.clear());
+  await options.reload();
+  assert.equal(await options.getByLabel('AI provider').inputValue(), 'openai');
+  assert.equal(await options.getByLabel('API key', { exact: true }).inputValue(), 'official-test-key-not-real');
+  await options.getByRole('button', { name: 'Show', exact: true }).click();
+  assert.equal(await options.getByLabel('API key', { exact: true }).getAttribute('type'), 'text');
+  await options.getByRole('button', { name: 'Hide', exact: true }).click();
+  await options.getByLabel('AI provider').selectOption('openrouter');
+  assert.equal(await options.getByLabel('API key', { exact: true }).inputValue(), 'test-key-not-real');
+  await options.getByLabel('AI provider').selectOption('openai');
+  report.checks.push('Provider keys persist across reloads and session clearing, switching restores the right key, and open panels update immediately');
+
+  let officialRequest;
+  await panel.route('https://api.openai.com/v1/chat/completions', async (route) => {
+    officialRequest = { body: route.request().postDataJSON(), authorization: route.request().headers().authorization };
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: {"choices":[{"delta":{"content":"Official provider answer. [2]"}}]}\n\ndata: [DONE]\n\n' });
+  });
+  await panel.reload();
+  await panel.getByRole('button', { name: /Give me the big picture/ }).click();
+  await panel.getByText('Official provider answer.', { exact: false }).waitFor();
+  assert.equal(officialRequest.authorization, 'Bearer official-test-key-not-real');
+  assert.equal(officialRequest.body.model, 'gpt-4.1-mini');
+  assert.equal(officialRequest.body.max_tokens, undefined);
+  await options.getByRole('button', { name: 'Remove API key & clear chat', exact: true }).click();
+  await options.getByRole('status').getByText('API key removed. Chat cleared.').waitFor();
+  await panel.getByRole('button', { name: /Connect an AI provider/ }).waitFor();
+  assert.equal(await panel.locator('.message').count(), 0);
+  assert.equal((await worker.evaluate(() => chrome.storage.local.get('settings'))).settings.connections.openai.apiKey, '');
+  report.checks.push('Official OpenAI requests use the selected key and model; removing a key clears the open chat');
+
+  await options.getByLabel('AI provider').selectOption('ollama');
+  await options.getByLabel('API base URL').fill(new URL('/v1', fixtureUrl).href);
+  await options.getByRole('button', { name: 'Load models', exact: true }).click();
+  await options.getByRole('combobox', { name: 'Available models' }).waitFor();
+  assert.equal(await options.getByLabel('Model ID', { exact: true }).inputValue(), 'installed-local-model');
+  assert.equal(localRequests.length, 0, 'Loading models must not send page content');
+  assert.equal(localModelRequests, 1);
+  await options.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
+  await options.screenshot({ path: join(artifacts, 'options.png'), fullPage: true, animations: 'disabled' });
+  await panel.getByText(/When you ask, selected content is sent to Ollama/).waitFor();
+  await panel.reload();
+  await panel.getByRole('button', { name: /Give me the big picture/ }).click();
+  await panel.getByText('A local answer from your selected server.', { exact: false }).waitFor();
+  assert.equal(localRequests.length, 1);
+  assert.equal(localRequests[0].authorization, undefined);
+  assert.equal(localRequests[0].body.model, 'installed-local-model');
+  assert(!JSON.stringify(localRequests[0]).includes('PRIVATE_COMMENT'));
+  report.checks.push('A real local HTTP server supplies models and streams chat without an API key; CSP and host permissions allow local requests');
+
+  await options.getByLabel('API base URL').fill(new URL('/slow/v1', fixtureUrl).href);
+  await options.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
+  assert.equal(await panel.locator('.message').count(), 0);
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('A question while settings will change');
+  await panel.getByRole('button', { name: 'Send message', exact: true }).click();
+  await panel.getByText('Partial answer before settings change.', { exact: true }).waitFor();
+  await options.getByLabel('AI provider').selectOption('openrouter');
+  await options.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
+  await panel.getByRole('button', { name: 'Stop answer', exact: true }).waitFor({ state: 'hidden' });
+  await panel.getByText(/When you ask, selected content is sent to OpenRouter/).waitFor();
+  assert.equal(await panel.locator('.message').count(), 0, 'Changing settings during streaming must not restore old provider history');
+  report.checks.push('Changing providers during a streamed answer cancels the request and clears the previous provider history');
+  await options.setViewportSize({ width: 320, height: 740 });
+  assert(await options.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await options.close();
+
   if (live) {
     const credentialText = await readFile(join(homedir(), '.linhvu'), 'utf8');
     const apiKey = process.env.OPENROUTER_API_KEY || credentialText.match(/^\s*(?:export\s+)?OPENROUTER_API_KEY\s*=\s*["']?([^\s"']+)/m)?.[1];
     assert(apiKey, 'OPENROUTER_API_KEY is required for --live');
-    await worker.evaluate((key) => chrome.storage.session.set({ settings: { apiKey: key, model: 'deepseek/deepseek-v4.1-flash-1017' } }), apiKey);
+    await worker.evaluate((key) => chrome.storage.local.set({ settings: { provider: 'openrouter', connections: { openrouter: { apiKey: key, model: 'deepseek/deepseek-v4.1-flash-1017', baseUrl: 'https://openrouter.ai/api/v1' } } } }), apiKey);
     await page.goto('https://blog.cloudflare.com/code-mode/', { waitUntil: 'domcontentloaded', timeout: 60_000 });
     await page.locator('h1').waitFor();
     await panel.reload();
@@ -144,7 +273,7 @@ try {
     await panel.screenshot({ path: join(artifacts, 'live-summary.png'), fullPage: true, animations: 'disabled' });
     report.liveResult = { model: 'deepseek/deepseek-v4.1-flash-1017', url: page.url(), latencyMs: Date.now() - startedAt, citations, selectedContext: await panel.locator('.context-summary').innerText() };
     report.checks.push('Live Cloudflare executive summary succeeds with the requested DeepSeek model and valid source citations');
-    await worker.evaluate(() => chrome.storage.session.clear());
+    await worker.evaluate(() => chrome.storage.local.clear());
   }
   await panel.setViewportSize({ width: 320, height: 740 });
   assert(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
