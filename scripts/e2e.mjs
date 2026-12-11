@@ -120,17 +120,24 @@ try {
   report.checks.push('Passage exclusions clear old history and apply to the next request; comments require opt-in');
   await page.evaluate(() => { document.querySelector('nav').textContent = 'An unrelated dynamic navigation widget'; });
   await panel.waitForTimeout(1900);
-  assert.equal(await panel.getByText('Page changed. Refresh to use the latest context.').count(), 0);
+  assert.equal(await panel.getByText('Page changed. Chat without it, or refresh to include it.').count(), 0);
   report.checks.push('Unrelated navigation updates do not invalidate the article context');
   await page.evaluate(() => { document.querySelector('article p').textContent = 'Updated article passage.'; });
-  await panel.getByText('Page changed. Refresh to use the latest context.').waitFor();
+  await panel.getByText('Page changed. Chat without it, or refresh to include it.').waitFor();
   await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Question while stale');
-  assert(await panel.getByRole('button', { name: 'Send message', exact: true }).isDisabled());
+  assert(await panel.getByRole('button', { name: 'Send message', exact: true }).isEnabled());
+  assert.equal(await panel.getByRole('checkbox', { name: 'Include page', exact: true }).isChecked(), false);
+  await panel.getByRole('button', { name: 'Send message', exact: true }).click();
+  await panel.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
+  assert(!JSON.stringify(payloads.at(-1)).includes('UNTRUSTED PAGE CONTEXT'));
+  assert(!JSON.stringify(payloads.at(-1)).includes('PRIVATE_COMMENT'));
+  assert(!JSON.stringify(payloads.at(-1)).includes(fixtureUrl));
+  await panel.getByText('General answer · no page content used', { exact: true }).waitFor();
   await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
   await panel.getByRole('button', { name: /Give me the big picture/ }).waitFor();
-  report.checks.push('DOM changes mark context stale, block sending, and can be refreshed');
+  report.checks.push('DOM changes clear page history and allow general chat without sending stale page data; refresh restores page context');
   await page.evaluate(() => { document.querySelector('[hidden]').removeAttribute('hidden'); });
-  await panel.getByText('Page changed. Refresh to use the latest context.').waitFor();
+  await panel.getByText('Page changed. Chat without it, or refresh to include it.').waitFor();
   await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
   await panel.getByRole('button', { name: /Give me the big picture/ }).waitFor();
   report.checks.push('Revealing hidden content through attributes also invalidates the captured snapshot');
@@ -183,7 +190,7 @@ try {
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
   await panel.getByRole('button', { name: 'Close settings' }).click();
-  await panel.getByText(/When you ask, selected content is sent to OpenAI/).waitFor();
+  await panel.getByText(/When you ask, (selected content is|your messages are) sent to OpenAI/).waitFor();
   await worker.evaluate(() => chrome.storage.session.clear());
   await options.reload();
   assert.equal(await options.getByLabel('AI provider').inputValue(), 'openai');
@@ -224,7 +231,7 @@ try {
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
   await options.screenshot({ path: join(artifacts, 'options.png'), fullPage: true, animations: 'disabled' });
-  await panel.getByText(/When you ask, selected content is sent to Ollama/).waitFor();
+  await panel.getByText(/When you ask, (selected content is|your messages are) sent to Ollama/).waitFor();
   await panel.reload();
   await panel.getByRole('button', { name: /Give me the big picture/ }).click();
   await panel.getByText('A local answer from your selected server.', { exact: false }).waitFor();
@@ -234,10 +241,53 @@ try {
   assert(!JSON.stringify(localRequests[0]).includes('PRIVATE_COMMENT'));
   report.checks.push('A real local HTTP server supplies models and streams chat without an API key; CSP and host permissions allow local requests');
 
+  await panel.getByRole('checkbox', { name: 'Include page', exact: true }).uncheck();
+  assert.equal(await panel.locator('.message').count(), 0);
+  const generalStart = localRequests.length;
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Explain a TypeScript union');
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).press('Enter');
+  await panel.getByText('General answer · no page content used', { exact: true }).waitFor();
+  const generalPayload = JSON.stringify(localRequests[generalStart]);
+  assert(!generalPayload.includes('UNTRUSTED PAGE CONTEXT'));
+  assert(!generalPayload.includes(fixtureUrl));
+  assert(!generalPayload.includes('PRIVATE_COMMENT'));
+  assert.equal(await panel.locator('.citation').count(), 0);
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Give an example');
+  await panel.getByRole('button', { name: 'Send message', exact: true }).click();
+  await panel.locator('.answer-meta').nth(1).waitFor();
+  assert(localRequests.at(-1).body.messages.some((message) => message.content === 'Explain a TypeScript union'));
+  report.checks.push('General chat and follow-ups work with Enter and Send, without page metadata, passages, or citation buttons');
+
+  await panel.getByRole('checkbox', { name: 'Include page', exact: true }).check();
+  await panel.getByRole('button', { name: /Manage/ }).click();
+  await panel.getByRole('checkbox', { name: /Main article/ }).uncheck();
+  await panel.getByRole('button', { name: 'Continue without page content', exact: true }).click();
+  for (const title of ['Give me the big picture', 'Unpack the arguments', 'Read between the lines', 'Make it make sense']) {
+    await panel.getByRole('button', { name: title, exact: false }).click();
+    await panel.getByText('General answer · no page content used', { exact: true }).waitFor();
+    assert(!JSON.stringify(localRequests.at(-1)).includes('UNTRUSTED PAGE CONTEXT'));
+    await panel.getByRole('button', { name: 'New conversation', exact: true }).click();
+  }
+  report.checks.push('All four predefined questions remain clickable when no passages are selected');
+
+  await panel.getByRole('button', { name: /Manage/ }).click();
+  await panel.getByRole('checkbox', { name: /Main article/ }).check();
+  await panel.getByRole('button', { name: /Use .* selected passages/ }).click();
+
   await options.getByLabel('API base URL').fill(new URL('/slow/v1', fixtureUrl).href);
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
   assert.equal(await panel.locator('.message').count(), 0);
+  const stopStart = localRequests.length;
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('Stop this answer without resending');
+  await panel.getByRole('textbox', { name: 'Ask about this page' }).press('Enter');
+  await panel.getByText('Partial answer before settings change.', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Stop answer', exact: true }).click();
+  await panel.getByRole('alert').getByText(/Answer stopped/).waitFor();
+  assert.equal(await panel.getByRole('textbox', { name: 'Ask about this page' }).inputValue(), 'Stop this answer without resending');
+  assert.equal(await panel.locator('.message').count(), 0);
+  assert.equal(localRequests.length, stopStart + 1, 'Stop must not implicitly submit the restored question');
+  report.checks.push('Stop cancels a real streamed response, restores the question, and does not resubmit it');
   await panel.getByRole('textbox', { name: 'Ask about this page' }).fill('A question while settings will change');
   await panel.getByRole('button', { name: 'Send message', exact: true }).click();
   await panel.getByText('Partial answer before settings change.', { exact: true }).waitFor();
@@ -245,12 +295,32 @@ try {
   await options.getByRole('button', { name: 'Save settings', exact: true }).click();
   await options.getByRole('status').getByText('Settings saved on this device.').waitFor();
   await panel.getByRole('button', { name: 'Stop answer', exact: true }).waitFor({ state: 'hidden' });
-  await panel.getByText(/When you ask, selected content is sent to OpenRouter/).waitFor();
+  await panel.getByText(/When you ask, (selected content is|your messages are) sent to OpenRouter/).waitFor();
   assert.equal(await panel.locator('.message').count(), 0, 'Changing settings during streaming must not restore old provider history');
   report.checks.push('Changing providers during a streamed answer cancels the request and clears the previous provider history');
   await options.setViewportSize({ width: 320, height: 740 });
   assert(await options.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await options.close();
+
+  const unsupported = await browser.newPage();
+  await unsupported.goto('chrome://version/');
+  const unsupportedId = await worker.evaluate(async () => (await chrome.tabs.query({})).find((tab) => tab.url === 'chrome://version/')?.id);
+  const freePanel = await browser.newPage();
+  let unsupportedRequest;
+  await freePanel.route('https://openrouter.ai/api/v1/chat/completions', async (route) => {
+    unsupportedRequest = route.request().postDataJSON();
+    await route.fulfill({ status: 200, contentType: 'text/event-stream', body: 'data: {"choices":[{"delta":{"content":"General chat on an unsupported page."}}]}\n\ndata: [DONE]\n\n' });
+  });
+  await freePanel.goto(`chrome-extension://${extensionId}/index.html?tabId=${unsupportedId}`);
+  await freePanel.getByRole('alert').getByText(/Open a regular webpage/).waitFor();
+  await freePanel.getByRole('textbox', { name: 'Ask about this page' }).fill('Explain a TypeScript union');
+  await freePanel.getByRole('textbox', { name: 'Ask about this page' }).press('Enter');
+  await freePanel.getByText('General chat on an unsupported page.', { exact: true }).waitFor();
+  assert(!JSON.stringify(unsupportedRequest).includes('UNTRUSTED PAGE CONTEXT'));
+  assert(!JSON.stringify(unsupportedRequest).includes('chrome://version'));
+  await freePanel.close();
+  await unsupported.close();
+  report.checks.push('Cold start on an unsupported Chrome page still permits general chat without any captured page');
 
   if (live) {
     const credentialText = await readFile(join(homedir(), '.linhvu'), 'utf8');
