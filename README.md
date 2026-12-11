@@ -1,0 +1,117 @@
+# InPage AIssistant
+
+A Chrome side-panel assistant for the page you are reading. Ask questions about an article, a rendered Jira issue, or a Confluence page and its loaded discussion. Answers include clickable passage citations.
+
+## Run it in Chrome
+
+Requires Chrome 116+ and Node.js 22.12+.
+
+```sh
+npm install
+npm run build
+```
+
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and select this project's **dist** folder.
+3. Pin **InPage AIssistant** to your Chrome toolbar.
+4. Open a page, for example <https://blog.cloudflare.com/code-mode/>, and click the extension icon.
+5. Open **Settings**, paste your OpenRouter API key, and save. The default model is `deepseek/deepseek-v4.1-flash-1017`.
+6. Choose **Executives** from the audience menu and click **Give me the big picture**, or type your own question.
+
+Use **Manage** to inspect every captured passage, exclude individual passages, and opt into comments. Click a citation to see its captured text and highlight the passage on the original page. Follow-up questions retain the current page context and conversation. **+** starts a new conversation.
+
+When content changes or you switch tabs, the panel marks the context stale and blocks new requests until you refresh. On a new page, click the toolbar icon to grant temporary page access, then refresh. Refreshing captures a new snapshot, resets passage exclusions, and starts a new conversation. Review the selected passages after refreshing.
+
+## Privacy and data flow
+
+- Page capture and source highlighting happen locally. There is no background crawling, analytics, or automatic AI request.
+- Only asking a question sends the selected passages, page title and URL, coverage notes, audience, and current conversation to OpenRouter and the model provider. The panel displays this destination before sending.
+- Comments are excluded by default. Hidden content, navigation, forms, and editable drafts are omitted. Review extracted passages before sending sensitive content.
+- Changing article/comment selection or excluding a passage clears the conversation so previous answers cannot reintroduce excluded context into a follow-up request.
+- The API key is stored in `chrome.storage.session`, restricted to trusted extension contexts. It is never bundled, synced, included in prompts, or given to content scripts. Closing the browser or reloading the extension clears it. **Remove API key & clear chat** clears it immediately.
+- Chat and page snapshots remain in panel memory and are cleared when the panel is closed. OpenRouter and the chosen provider have their own retention policies.
+- Page access uses `activeTab`; the only persistent host permission is `https://openrouter.ai/*`. There is no permission to read all websites.
+
+## Coverage and limits
+
+The first version reads the rendered current page. It does not query Jira/Confluence APIs or search an Atlassian workspace. Jira and Confluence selectors are covered with local fixtures; authenticated tenant layouts have not been verified live.
+
+It captures visible DOM content, including content below the fold. Collapsed, unloaded, virtualized, cross-frame, image-only, and inaccessible shadow-root content may be unavailable. Open a collapsed discussion or load more comments, then refresh. No comments found means no readable comments were detected, not that a page has none. The context inspector reports coverage limitations.
+
+The snapshot is capped at 60,000 characters and 300 passages, with a visible notice if truncated. This version has no retrieval backend or automatic multi-page fetching. Chrome internal pages, the Web Store, local files, and PDF viewers are unsupported.
+
+Citations refer to the supplied snapshot and link to text fragments. Clicking a citation highlights matching text if it is still in the source tab. Models can still make mistakes; a citation makes the evidence inspectable and is not a factual guarantee. Source text is treated as untrusted data, with no tool execution or page write access.
+
+## Development and checks
+
+```sh
+npm run dev         # Browser preview, sample context; no access to other tabs
+npm run check       # Unit tests, type checking, production build
+npm run test:e2e    # Packaged Chromium extension; deterministic mocked AI
+npm run test:live   # Same tests plus the real Cloudflare page and OpenRouter model
+npm run zip         # Build a versioned Chromium ZIP for Chrome and Edge
+```
+
+The browser preview is labeled and uses original sample content. It can make a real AI request if you enter a key; in preview, the key stays in memory only. Vite development code cannot run as a Manifest V3 extension; load the production build for page capture.
+
+Browser tests require Playwright Chromium. Install it with `npx playwright install chromium`, or set `CHROMIUM_PATH` to a Chromium executable with unpacked-extension support. The runner can also use a browser already installed in Playwright's default Linux cache.
+
+The live test reads `OPENROUTER_API_KEY` from the environment or `~/.linhvu` without printing it. It sends the public Cloudflare article to the requested model and incurs normal API usage. No key is copied into this project. Test profiles are temporary and removed when the runner exits. Screenshots and reports are written to the ignored `artifacts/` folder.
+
+The test runner copies the built extension into a temporary folder and grants **only that copy** access to the local fixture and, for live tests, the Cloudflare origin. These grants substitute for the physical toolbar click; the distributable manifest retains `activeTab`.
+
+## Build and publish workflows
+
+The workflows are in `.github/workflows`, following the release model used by llm-grammarly:
+
+| Event | Version | Result |
+| --- | --- | --- |
+| Pull request into `master` or `main` | Current source version | Unit tests, production build, Chromium browser tests, and ZIP validation. No tag or publishing. |
+| Push to `master` or `main` | Next patch from the highest stable `vX.Y.Z` tag | Test, package, upload the ZIP artifact, tag the tested commit, and submit to Chrome and Edge. |
+| Actions → **release** → **Run workflow** on `master` or `main` | Next minor, patch reset to zero | The same release and store submissions. Manual runs on other branches are skipped. |
+
+Without an existing version tag, the current `package.json` version is the starting point: `0.1.0` becomes `0.1.1` for a branch push or `0.2.0` for a manual release. CI stamps `package.json`, `package-lock.json`, and `public/manifest.json` in its working copy. The tag records the release version; no version-bump commit is created. Version components must be between 0 and 65535.
+
+`npm run zip` produces `artifacts/packages/inpage-aissistant-<version>-chromium.zip`, with `manifest.json` at the archive root. This package targets Chrome and Edge, which support the current `chrome.sidePanel` implementation. Firefox requires a sidebar API adaptation before it can have a working package.
+
+Chrome and Edge publish in independent jobs after the build and tag jobs succeed. If a store submission fails, add or correct its secrets and **re-run that failed job**. It rebuilds the exact selected version from the original commit instead of downloading a previous attempt's artifact. Store review and approval happen after submission; a successful job does not mean the update is already available to users. Check the store dashboard before retrying a submission that timed out.
+
+### Gitea setup
+
+Enable Actions for the repository and register a runner with the `ubuntu-latest` label. The runner must support Node 22 and Playwright's Chromium system dependencies. Ensure its container/host can download GitHub actions, npm packages, and Playwright, and reach the store APIs.
+
+Keep these workflows in `.github/workflows` and do not add a `.gitea/workflows` directory. Gitea's default `WORKFLOW_DIRS` selects the first existing directory from `.gitea/workflows,.github/workflows`; a custom server configuration must also include `.github/workflows`. See the [Gitea Actions configuration](https://docs.gitea.com/administration/config-cheat-sheet/#actions-actions).
+
+The release workflow selects `actions/upload-artifact@v3` on Gitea and `@v4` on GitHub.com. It uses the compatible `github` context throughout. `actions/checkout@v4` and `actions/setup-node@v4` resolve from GitHub with Gitea's default `DEFAULT_ACTIONS_URL=github`; if your server uses `self`, mirror these actions and `actions/upload-artifact@v3` there. See the [Gitea Actions FAQ](https://docs.gitea.com/usage/actions/faq/).
+
+Allow the tag job's repository token to write contents and create release tags. The workflow requests `contents: write` only for that job; repository or organization restrictions must allow it. Protect the main branch and use `pr / check` as a required status check if releases must require review.
+
+### Store setup and repository secrets
+
+Create the initial extension listing and upload the first ZIP manually in each store before enabling automated updates. Complete the store listing, screenshots, and privacy disclosures. The APIs update existing listings: [Chrome Web Store prerequisites](https://developer.chrome.com/docs/webstore/using-api#prerequisites) and [Edge Add-ons setup](https://learn.microsoft.com/en-us/microsoft-edge/extensions/update/api/using-addons-api).
+
+Configure these **Actions secrets** in the Gitea or GitHub repository:
+
+| Store | Secret | Value |
+| --- | --- | --- |
+| Chrome | `CWS_SERVICE_ACCOUNT_KEY` | Full Google Cloud service-account JSON key. Enable the Chrome Web Store API and link its email to the publisher account using the [service-account setup guide](https://developer.chrome.com/docs/webstore/service-accounts). |
+| Chrome | `CWS_PUBLISHER_ID` | Publisher ID from the Chrome Web Store developer dashboard. |
+| Chrome | `CWS_EXTENSION_ID` | The existing InPage AIssistant extension's item ID. |
+| Edge | `EDGE_CLIENT_ID` | Client ID from Partner Center → Microsoft Edge → Publish API. |
+| Edge | `EDGE_API_KEY` | API key from the same page; renew it before expiry. |
+| Edge | `EDGE_PRODUCT_ID` | The existing InPage AIssistant product's ID from Partner Center. |
+
+These names match llm-grammarly, so publisher credentials can use shared organization secrets. Listing IDs must identify this extension. Every release attempts both stores; a missing store secret fails that store's job with the missing names. Publishing credentials are available only to the submission step and are never included in the build or ZIP. CI uses mocked AI requests and does not require an OpenRouter key.
+
+## Structure
+
+- `src/App.tsx`: side-panel interface, context controls, chat lifecycle, settings, and citations.
+- `src/lib/extract.ts`: article/comment extraction, coverage limits, and passage highlighting.
+- `src/lib/ai.ts`: selected-context filtering, grounding instructions, provider requests, and SSE streaming.
+- `src/content.ts`: on-demand capture and DOM change notifications in an isolated content script.
+- `src/background.ts`: Chrome side-panel action and storage access setup.
+- `public/manifest.json`: Manifest V3 permissions and entry points.
+- `tests/`: extraction, privacy boundary, follow-up context, and streaming tests.
+- `scripts/e2e.mjs`: packaged-extension browser and optional live integration tests.
+- `scripts/version.mjs`, `scripts/package.mjs`, `scripts/publish.mjs`: CI version stamping, Chromium ZIP packaging, and store submissions.
+- `.github/workflows/`: Gitea-compatible pull-request checks and automatic releases.
