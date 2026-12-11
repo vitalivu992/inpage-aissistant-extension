@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, BookOpen, ChevronRight, Code2, ExternalLink, FileText, Globe2, GraduationCap, Info, Layers3, MoreVertical, Newspaper, Plus, RefreshCw, Settings2, ShieldCheck, Square, Trash2, Users, X } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { askAI, DEFAULT_CONTEXT_TOKENS, fullPageChars, generateTitle, modelContextTokens, selectedSources } from './lib/ai';
+import { isBlockedSite } from './lib/blocked';
 import { demoContext } from './lib/demo';
 import { fitSources, PAGE_CHAR_LIMIT, PAGE_PASSAGE_LIMIT } from './lib/extract';
 import { deleteConversation, domainOf, fallbackTitle, fromStored, listConversations, loadConversation, renameConversation, saveConversation, snapshotOf, toStored, uniqueTitle } from './lib/history';
@@ -69,6 +70,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [stale, setStale] = useState(false);
+  const [blocked, setBlocked] = useState(false);
   const [activeSource, setActiveSource] = useState<Source | null>(null);
   const [sourceHint, setSourceHint] = useState('');
   const controller = useRef<AbortController | null>(null);
@@ -105,6 +107,8 @@ export default function App() {
       if (!tab?.id) throw new Error('Open a webpage and click the InPage toolbar icon to read it.');
       setLiveDomain(domainOf(tab.url));
       if (tab.url && !/^https?:/.test(tab.url)) throw new Error('Open a regular webpage. Chrome settings, the Web Store, and local files cannot be read.');
+      setBlocked(isBlockedSite(tab.url));
+      if (isBlockedSite(tab.url)) { controller.current?.abort(); resetChat(); setContext(null); setHistoryOpen(false); setContextOpen(false); return; }
       try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] }); }
       catch { throw new Error('This page cannot be read. Chrome blocks extensions on some pages, such as the Web Store.'); }
       const result = await chrome.tabs.sendMessage(tab.id, { type: 'CAPTURE' });
@@ -137,6 +141,20 @@ export default function App() {
     chrome.storage.onChanged.addListener(changed);
     return () => chrome.storage.onChanged.removeListener(changed);
   }, []);
+
+  useEffect(() => {
+    // Re-read when the active tab moves onto or off a blocked site.
+    if (!isExtension) return;
+    const check = async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (isBlockedSite(tab?.url) !== blocked) void capture();
+    };
+    const updated = (_id: number, info: chrome.tabs.TabChangeInfo) => { if (info.url) void check(); };
+    const activated = () => { void check(); };
+    chrome.tabs.onUpdated.addListener(updated);
+    chrome.tabs.onActivated.addListener(activated);
+    return () => { chrome.tabs.onUpdated.removeListener(updated); chrome.tabs.onActivated.removeListener(activated); };
+  }, [blocked, capture]);
 
   useEffect(() => {
     // A conversation from history uses its saved passages, so live page changes do not affect it.
@@ -283,6 +301,8 @@ export default function App() {
     const group = groups.find(([domain]) => domain === item.domain);
     if (group) group[1].push(item); else groups.push([item.domain, [item]]);
   }
+
+  if (blocked) return <div className="app-shell"><p className="blocked-notice" role="status">InPage AIssistant is not available on this site.</p></div>;
 
   return <div className="app-shell">
     <header className="app-header">

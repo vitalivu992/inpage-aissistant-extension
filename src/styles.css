@@ -546,6 +546,14 @@ summary {
 .history-delete:focus-visible {
   opacity: 1;
 }
+.blocked-notice {
+  margin: auto;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .history-empty {
   margin: 8px;
   font-size: 12px;
