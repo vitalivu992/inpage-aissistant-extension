@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, mock, test } from 'node:test';
 import { unzipSync } from 'fflate';
-import { packageExtension } from '../scripts/package.mjs';
+import { firefoxManifest, packageExtension } from '../scripts/package.mjs';
 import { publishChrome, publishEdge } from '../scripts/publish.mjs';
 import { nextVersion, setVersion, validateVersion } from '../scripts/version.mjs';
 
@@ -75,16 +75,44 @@ test('stamps the manifest and both lockfile versions together', () => {
   assert.equal(JSON.parse(readFileSync(join(directory, 'package-lock.json'))).packages[''].version, '0.2.3');
 });
 
-test('store ZIP contains production files at the root and excludes files outside dist', () => {
+const manifest = {
+  manifest_version: 3, name: 'InPage AIssistant', version: '0.1.2', minimum_chrome_version: '116',
+  permissions: ['scripting', 'sidePanel', 'storage'], host_permissions: ['https://*/*'],
+  background: { service_worker: 'background.js', type: 'module' },
+  action: { default_title: 'Open InPage AIssistant', default_icon: { 16: 'icon-16.png' } },
+  side_panel: { default_path: 'index.html' },
+};
+
+test('Firefox manifest swaps the Chromium side panel and service worker for a sidebar and event page', () => {
+  const firefox = firefoxManifest(manifest);
+  assert.equal(firefox.side_panel, undefined);
+  assert.equal(firefox.minimum_chrome_version, undefined);
+  assert.deepEqual(firefox.permissions, ['scripting', 'storage']);
+  assert.deepEqual(firefox.host_permissions, manifest.host_permissions);
+  assert.deepEqual(firefox.background, { scripts: ['background.js'], type: 'module' });
+  assert.deepEqual(firefox.sidebar_action, { default_panel: 'index.html', default_title: 'InPage AIssistant', default_icon: { 16: 'icon-16.png' } });
+  assert.equal(firefox.browser_specific_settings.gecko.id, 'inpage-aissistant@lvsoftwares');
+  assert.deepEqual(firefox.browser_specific_settings.gecko.data_collection_permissions.required, ['websiteContent', 'browsingActivity']);
+  assert.deepEqual(manifest.permissions, ['scripting', 'sidePanel', 'storage'], 'the Chromium manifest is not modified');
+});
+
+test('store ZIPs contain production files at the root and exclude files outside dist', () => {
   const directory = temporary(); mkdirSync(join(directory, 'dist/assets'), { recursive: true });
   jsonFile(directory, 'package.json', { version: '0.1.2' });
-  jsonFile(directory, 'dist/manifest.json', { version: '0.1.2', side_panel: { default_path: 'index.html' }, background: { service_worker: 'background.js' } });
+  jsonFile(directory, 'dist/manifest.json', manifest);
   for (const name of ['index.html', 'background.js', 'content.js', 'assets/panel.js']) writeFileSync(join(directory, 'dist', name), 'production content');
   writeFileSync(join(directory, '.env'), 'DO_NOT_PACKAGE');
-  const archive = packageExtension(directory);
-  const files = unzipSync(readFileSync(archive));
-  assert(archive.endsWith('inpage-aissistant-0.1.2-chromium.zip'));
-  assert.deepEqual(Object.keys(files).sort(), ['assets/panel.js', 'background.js', 'content.js', 'index.html', 'manifest.json']);
+  const { chromium, firefox } = packageExtension(directory);
+  const expected = ['assets/panel.js', 'background.js', 'content.js', 'index.html', 'manifest.json'];
+  assert(chromium.endsWith('inpage-aissistant-0.1.2-chromium.zip'));
+  assert(firefox.endsWith('inpage-aissistant-0.1.2-firefox.zip'));
+  const files = unzipSync(readFileSync(chromium));
+  assert.deepEqual(Object.keys(files).sort(), expected);
+  assert.deepEqual(JSON.parse(Buffer.from(files['manifest.json'])), manifest);
+  const firefoxFiles = unzipSync(readFileSync(firefox));
+  assert.deepEqual(Object.keys(firefoxFiles).sort(), expected);
+  assert.deepEqual(JSON.parse(Buffer.from(firefoxFiles['manifest.json'])), firefoxManifest(manifest));
+  assert.deepEqual(JSON.parse(readFileSync(join(directory, 'artifacts/firefox/manifest.json'))), firefoxManifest(manifest));
   jsonFile(directory, 'package.json', { version: '0.1.3' });
   assert.throws(() => packageExtension(directory), /version differs/);
 });
