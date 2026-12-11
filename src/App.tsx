@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, ExternalLink, FileText, Globe2, Layers3, Leaf, MessageSquare, Plus, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleHelp, ExternalLink, FileText, Globe2, Layers3, MessageSquare, Plus, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, X } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { askAI, selectedSources } from './lib/ai';
 import { demoContext } from './lib/demo';
@@ -23,6 +23,7 @@ export default function App() {
   const [context, setContext] = useState<PageContext | null>(isExtension ? null : demoContext);
   const [tabId, setTabId] = useState<number>();
   const [article, setArticle] = useState(true);
+  const [includePage, setIncludePage] = useState(true);
   const [comments, setComments] = useState(false);
   const [excluded, setExcluded] = useState<number[]>([]);
   const [audience, setAudience] = useState<Audience>('Everyone');
@@ -43,7 +44,9 @@ export default function App() {
   const controller = useRef<AbortController | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const sources = context ? selectedSources(context, article, comments, excluded) : [];
+  const availableSources = context ? selectedSources(context, article, comments, excluded) : [];
+  const sources = includePage && !stale ? availableSources : [];
+  const hasPageContext = sources.length > 0;
   const articleCount = context?.sources.filter((s) => s.kind === 'article').length || 0;
   const commentCount = context?.sources.filter((s) => s.kind === 'comment').length || 0;
   const wordCount = sources.reduce((total, source) => total + source.text.split(/\s+/).length, 0);
@@ -51,7 +54,7 @@ export default function App() {
   const resetChat = () => { setMessages([]); setError(''); setActiveSource(null); };
 
   const capture = useCallback(async () => {
-    if (!isExtension) { setContext(demoContext); setStale(false); return; }
+    if (!isExtension) { setContext(demoContext); setExcluded([]); setIncludePage(true); setStale(false); resetChat(); return; }
     setCapturing(true); setError('');
     try {
       const override = Number(new URLSearchParams(location.search).get('tabId')) || undefined;
@@ -62,8 +65,8 @@ export default function App() {
       catch { throw new Error('Click the InPage icon in your browser toolbar on this page to grant access, then refresh the context.'); }
       const result = await chrome.tabs.sendMessage(tab.id, { type: 'CAPTURE' });
       if (!result?.context) throw new Error(result?.error || 'The page could not be read. Please try again.');
-      setContext(result.context); setTabId(tab.id); setExcluded([]); setStale(false); setMessages([]); setActiveSource(null);
-    } catch (err) { setStale(true); setError(err instanceof Error ? err.message : 'Could not access this page.'); }
+      setContext(result.context); setTabId(tab.id); setExcluded([]); setIncludePage(true); setStale(false); setMessages([]); setActiveSource(null);
+    } catch (err) { resetChat(); setStale(true); setError(err instanceof Error ? err.message : 'Could not access this page.'); }
     finally { setCapturing(false); }
   }, []);
 
@@ -89,18 +92,23 @@ export default function App() {
 
   useEffect(() => {
     if (!isExtension) return;
+    const invalidate = () => {
+      if (stale) return;
+      setStale(true);
+      if (hasPageContext) { controller.current?.abort('context-changed'); resetChat(); }
+    };
     const changed = (message: { type: string }, sender: chrome.runtime.MessageSender) => {
-      if (message.type === 'PAGE_CHANGED' && sender.tab?.id === tabId) setStale(true);
+      if (message.type === 'PAGE_CHANGED' && sender.tab?.id === tabId) invalidate();
     };
     const navigated = (id: number, info: chrome.tabs.TabChangeInfo) => {
-      if (id === tabId && (info.url || info.status === 'loading')) { setStale(true); controller.current?.abort(); }
+      if (id === tabId && (info.url || info.status === 'loading')) invalidate();
     };
-    const activated = ({ tabId: id }: chrome.tabs.TabActiveInfo) => { if (id !== tabId) { setStale(true); controller.current?.abort(); } };
+    const activated = ({ tabId: id }: chrome.tabs.TabActiveInfo) => { if (id !== tabId) invalidate(); };
     chrome.runtime.onMessage.addListener(changed);
     chrome.tabs.onUpdated.addListener(navigated);
     chrome.tabs.onActivated.addListener(activated);
     return () => { chrome.runtime.onMessage.removeListener(changed); chrome.tabs.onUpdated.removeListener(navigated); chrome.tabs.onActivated.removeListener(activated); };
-  }, [tabId]);
+  }, [tabId, stale, hasPageContext]);
 
   useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages.at(-1)?.content, busy]);
 
@@ -124,8 +132,6 @@ export default function App() {
   async function submit(question = input) {
     const text = question.trim();
     if (!text || busy || capturing || !settingsLoaded) return;
-    if (!context || !sources.length) { setError('Choose at least one passage in Page context before asking.'); setContextOpen(true); return; }
-    if (stale) { setError('The page has changed. Refresh the context before asking.'); return; }
     if (!isConfigured(settings)) { setInput(text); setSettingsOpen(true); return; }
     setInput(''); setError(''); setBusy(true);
     const id = crypto.randomUUID();
@@ -141,7 +147,8 @@ export default function App() {
       const reason = abort.signal.aborted ? (abort.signal.reason === 'timeout' ? 'The request timed out. Please try again.' : 'Answer stopped. You can ask again when ready.') : err instanceof Error ? err.message : 'Could not reach the AI provider. Check your connection.';
       setError(reason);
       // Failed or interrupted output must not become trusted follow-up history.
-      if (abort.signal.reason !== 'settings-changed') { setMessages(history); setInput(text); }
+      if (abort.signal.reason === 'context-changed') setInput(text);
+      else if (abort.signal.reason !== 'settings-changed') { setMessages(history); setInput(text); }
     } finally { clearTimeout(timeout); controller.current = null; setBusy(false); }
   }
 
@@ -184,23 +191,20 @@ export default function App() {
           <h2>{capturing ? 'Getting the page ready…' : context?.title || 'Bring a page into the conversation.'}</h2>
           <button className="context-trigger" onClick={() => setContextOpen(true)} disabled={!context || busy}><span><FileText size={13} />{articleCount ? 'Article detected' : 'No article detected'}<span className="context-dot">·</span>{commentCount ? `${commentCount} ${commentCount === 1 ? 'comment' : 'comments'} found` : 'No comments found'}</span><ChevronRight size={15} /></button>
         </div>
-        {stale && <div className="stale-notice"><RefreshCw size={14} /><span>Page changed. Refresh to use the latest context.</span><button disabled={busy || capturing} onClick={() => void capture()}>Refresh</button></div>}
+        {stale && <div className="stale-notice"><RefreshCw size={14} /><span>Page changed. Chat without it, or refresh to include it.</span><button disabled={busy || capturing} onClick={() => void capture()}>Refresh</button></div>}
         <button className="context-summary" disabled={!context || busy} onClick={() => setContextOpen(true)}><Layers3 size={13} /><span>{sources.length} passages<span className="context-dot">·</span>{wordCount.toLocaleString()} words included</span><span className="manage-label">Manage <ChevronDown size={12} /></span></button>
       </div>
 
       {!messages.length ? <section className="welcome">
-        <div className="welcome-art" aria-hidden="true"><span className="orbit orbit-one" /><span className="orbit orbit-two" /><span className="art-dot dot-one" /><span className="art-dot dot-two" /><div className="art-page"><span /><span /><span /><div className="art-line-short" /></div><span className="art-spark"><Sparkles size={26} strokeWidth={1.5} /></span><span className="small-spark">✧</span></div>
-        <div className="welcome-kicker">A LITTLE CONTEXT. A LOT OF CLARITY.</div>
-        <h1>There’s more to<br />this page. <em>Let’s talk.</em></h1>
-        <p className="welcome-description">Big ideas, small details, and everything<br className="wide-only" /> in between. Ask away.</p>
-        <div className="prompt-grid">{prompts.map(({ icon: Icon, title, label, prompt }) => <button className="prompt-card" key={title} disabled={busy || capturing || !sources.length || stale} onClick={() => void submit(prompt)}><Icon size={18} strokeWidth={1.6} /><strong>{title}</strong><span>{label}</span><ArrowUp className="prompt-arrow" size={13} /></button>)}</div>
-        <div className="welcome-footnote"><Leaf size={13} /> Grounded in the page. Guided by you.</div>
+        <h1>What do you want to know?</h1>
+        <p className="welcome-description">No text selection needed. Ask anything.</p>
+        <div className="prompt-grid">{prompts.map(({ icon: Icon, title, label, prompt }) => <button className="prompt-card" key={title} disabled={busy || capturing || !settingsLoaded} onClick={() => void submit(prompt)}><Icon size={18} strokeWidth={1.6} /><strong>{title}</strong><span>{label}</span><ArrowUp className="prompt-arrow" size={13} /></button>)}</div>
       </section> : <section className="conversation" aria-label="Conversation" aria-live="polite">
         <div className="conversation-start"><span />A fresh perspective starts here<span /></div>
         {messages.map((message) => <article className={`message ${message.role}`} key={message.id}>
           {message.role === 'assistant' && <div className="assistant-label"><Brand small /><span>InPage</span><span className="ai-label">AI</span></div>}
           {message.role === 'user' ? <p>{message.content}</p> : <div className="answer-content">{message.content ? renderAnswer(message) : <div className="thinking"><span /><span /><span /><span className="thinking-label">Reading between the lines…</span></div>}</div>}
-          {message.role === 'assistant' && message.content && <div className="answer-meta"><ShieldCheck size={12} /> Grounded in {message.sources?.length} selected passages</div>}
+          {message.role === 'assistant' && message.content && <div className="answer-meta"><ShieldCheck size={12} /> {message.sources?.length ? `Grounded in ${message.sources.length} selected passages` : 'General answer · no page content used'}</div>}
         </article>)}
         <div ref={bottom} />
       </section>}
@@ -209,30 +213,30 @@ export default function App() {
     <footer className="composer-area">
       {error && <div className="error-message" role="alert"><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={14} /></button></div>}
       {saved && <div className="saved-message" role="status"><Check size={14} /> {isExtension ? 'Settings saved on this device.' : 'Settings saved in preview memory.'}</div>}
-      <div className="composer-options"><label>Tailor answers for <span className="audience-select"><select aria-label="Answer audience" value={audience} disabled={busy} onChange={(e) => setAudience(e.target.value as Audience)}><option>Everyone</option><option>Executives</option><option>Engineers</option></select><ChevronDown size={12} /></span></label>{!isExtension && <span className="preview-pill">Preview</span>}</div>
+      <div className="composer-options"><label className="context-choice" title="Changing page inclusion starts a new chat"><input type="checkbox" checked={includePage && !stale && Boolean(availableSources.length)} disabled={busy || capturing || stale || !availableSources.length} onChange={(event) => { setIncludePage(event.target.checked); resetChat(); }} />Include page</label><label>For <span className="audience-select"><select aria-label="Answer audience" value={audience} disabled={busy} onChange={(e) => setAudience(e.target.value as Audience)}><option>Everyone</option><option>Executives</option><option>Engineers</option></select><ChevronDown size={12} /></span></label></div>
       <form className={`composer ${busy ? 'is-busy' : ''}`} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-        <textarea ref={textarea} aria-label="Ask about this page" placeholder={messages.length ? 'Keep the conversation going…' : 'What would you like to know about this page?'} value={input} maxLength={8000} rows={2} onChange={(e) => setInput(e.target.value)} disabled={busy} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
-        <div className="composer-bottom"><span><span className="context-status-dot" />{busy ? `Sending selected context to ${destination(settings)}` : `${article && comments ? 'Article & discussion' : article ? 'Article context' : comments ? 'Discussion context' : 'No context'}${sources.length ? ' ready' : ' · choose passages'}`}</span>{busy ? <button type="button" className="send-button stop-button" aria-label="Stop answer" onClick={() => controller.current?.abort()}><Square size={14} fill="currentColor" /></button> : <button className="send-button" aria-label="Send message" disabled={!input.trim() || !sources.length || capturing || stale || !settingsLoaded}><ArrowUp size={19} /></button>}</div>
+        <textarea ref={textarea} aria-label="Ask about this page" placeholder={messages.length ? 'Ask a follow-up…' : 'Ask anything…'} value={input} maxLength={8000} rows={2} onChange={(e) => setInput(e.target.value)} disabled={busy} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }} />
+        <div className="composer-bottom"><span><span className="context-status-dot" />{busy ? `Sending ${sources.length ? 'page and messages' : 'messages'} to ${destination(settings)}` : sources.length ? 'Page included · Enter to send' : 'No page included · Enter to send'}</span>{busy ? <button type="button" className="send-button stop-button" aria-label="Stop answer" onClick={(event) => { event.preventDefault(); controller.current?.abort(); }}><Square size={14} fill="currentColor" /></button> : <button type="submit" className="send-button" aria-label="Send message" disabled={!input.trim() || capturing || !settingsLoaded}><ArrowUp size={19} /></button>}</div>
       </form>
-      <p className="privacy-line"><ShieldCheck size={12} /><span>When you ask, selected content is sent to {destination(settings)}.</span></p>
+      <p className="privacy-line"><ShieldCheck size={12} /><span>When you ask, {sources.length ? 'selected content' : 'your messages'} {sources.length ? 'is' : 'are'} sent to {destination(settings)}.</span></p>
       <div className="footer-line"><span>Stay curious. Stay in context.</span><span>INPAGE <span className="version">v0.1</span></span></div>
     </footer>
 
     {contextOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setContextOpen(false); }}><section className="dialog context-dialog" role="dialog" aria-modal="true" aria-labelledby="context-title" onKeyDown={(e) => { if (e.key === 'Escape') setContextOpen(false); }}>
       <div className="dialog-header"><div><span className="eyebrow">YOU’RE IN CONTROL</span><h2 id="context-title">A closer look at your context</h2></div><button autoFocus className="icon-button" aria-label="Close context" onClick={() => setContextOpen(false)}><X size={19} /></button></div>
-      <p className="dialog-description">Choose what the assistant can read. Changing the selection starts a new chat.</p>
+      <p className="dialog-description">Choose what the assistant can read. Page text is included automatically. You can exclude passages here. Changing the selection starts a new chat.</p>
       <div className="context-toggles"><label><FileText size={17} /><span><strong>Main article</strong><small>{articleCount} passages available</small></span><input type="checkbox" checked={article} onChange={(e) => { setArticle(e.target.checked); resetChat(); }} /></label><label><MessageSquare size={17} /><span><strong>Comments & discussion</strong><small>{commentCount ? `${commentCount} loaded comments` : 'No readable comments found'}</small></span><input type="checkbox" checked={comments} disabled={!commentCount} onChange={(e) => { setComments(e.target.checked); resetChat(); }} /></label></div>
       <div className="coverage-notes">{context?.notices.map((notice) => <p key={notice}><CircleHelp size={13} /><span>{notice}</span></p>)}</div>
-      <div className="passage-heading"><span>REVIEW INDIVIDUAL PASSAGES</span><span>{sources.length} included</span></div>
+      <div className="passage-heading"><span>REVIEW INDIVIDUAL PASSAGES</span><span>{availableSources.length} selected</span></div>
       <div className="passage-list">{context?.sources.filter((s) => s.kind === 'article' ? article : comments).map((source) => <label className={`passage ${excluded.includes(source.id) ? 'excluded' : ''}`} key={source.id}><input type="checkbox" checked={!excluded.includes(source.id)} onChange={(e) => { setExcluded((ids) => e.target.checked ? ids.filter((id) => id !== source.id) : [...ids, source.id]); resetChat(); }} /><span><strong>{source.kind === 'article' ? 'Article' : 'Comment'} · {source.id}</strong><span>{source.text}</span></span></label>)}</div>
-      <button className="primary-button" onClick={() => setContextOpen(false)}>Use {sources.length} selected passages <Check size={16} /></button>
+      <button className="primary-button" disabled={stale && Boolean(availableSources.length)} onClick={() => { if (!includePage) { setIncludePage(true); resetChat(); } setContextOpen(false); }}>{stale && availableSources.length ? 'Refresh the page to use these passages' : availableSources.length ? `Use ${availableSources.length} selected passages` : 'Continue without page content'} <Check size={16} /></button>
     </section></div>}
 
     {settingsOpen && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setSettingsOpen(false); }}><section className="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title" onKeyDown={(e) => { if (e.key === 'Escape') setSettingsOpen(false); }}>
       <div className="dialog-header"><div><span className="eyebrow">MAKE YOURSELF AT HOME</span><h2 id="settings-title">Your AI, your way.</h2></div><button className="icon-button" aria-label="Close settings" onClick={() => setSettingsOpen(false)}><X size={19} /></button></div>
-      <p className="dialog-description">Choose a provider and add your API key, or connect a local model.</p>
+      <p className="dialog-description">Choose a provider and add your API key, or connect a local model.{input && ' Your question is saved below. After saving, press Enter to send.'}</p>
       <a className="settings-link full-settings-link" href={isExtension ? chrome.runtime.getURL('options.html') : '/options.html'} target="_blank" rel="noreferrer" onClick={isExtension ? (event) => { event.preventDefault(); void chrome.runtime.openOptionsPage(); } : undefined}>Open full settings <ExternalLink size={12} /></a>
-      <SettingsForm configuration={configuration} onSave={(next) => { setConfiguration(next); resetChat(); setSettingsOpen(false); setSaved(true); setTimeout(() => setSaved(false), 3000); }} />
+      <SettingsForm configuration={configuration} onSave={(next) => { setConfiguration(next); resetChat(); setSettingsOpen(false); requestAnimationFrame(() => textarea.current?.focus()); setSaved(true); setTimeout(() => setSaved(false), 3000); }} />
     </section></div>}
 
     {activeSource && <div className="source-sheet" role="dialog" aria-modal="false" aria-labelledby="source-title"><div className="source-sheet-header"><span id="source-title"><BookOpen size={14} />Source {activeSource.id} · {activeSource.kind === 'article' ? 'Article passage' : 'Comment'}</span><button className="icon-button" aria-label="Close source" onClick={() => setActiveSource(null)}><X size={17} /></button></div><blockquote>{activeSource.text}</blockquote>{sourceHint && <p className="field-help">{sourceHint}</p>}<a href={activeSource.url} target="_blank" rel="noreferrer">Open passage on the page <ExternalLink size={12} /></a></div>}
