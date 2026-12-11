@@ -6,6 +6,7 @@ import { demoContext } from './lib/demo';
 import type { Audience, ChatMessage, Configuration, PageContext, Source } from './lib/types';
 import { connectionFor, DEFAULT_CONFIGURATION, destination, isConfigured, loadConfiguration, normalizeConfiguration } from './lib/settings';
 import SettingsForm from './SettingsForm';
+import ThemeMenu from './ThemeMenu';
 
 const isExtension = Boolean(globalThis.chrome?.runtime?.id);
 const prompts = [
@@ -179,7 +180,7 @@ export default function App() {
   return <div className="app-shell">
     <header className="app-header">
       <a className="brand" href="#" onClick={(e) => e.preventDefault()} aria-label="InPage AIssistant"><Brand /><span>inpage<span className="brand-dot">.</span><span className="brand-subtitle">AIssistant</span></span></a>
-      <div className="header-actions"><button className="icon-button" title="New conversation" aria-label="New conversation" disabled={busy || !messages.length} onClick={resetChat}><Plus size={20} /></button><button className="icon-button" aria-label="Settings" title="Settings" disabled={busy || !settingsLoaded} onClick={() => setSettingsOpen(true)}><Settings2 size={19} /></button></div>
+      <div className="header-actions"><ThemeMenu /><button className="icon-button" title="New conversation" aria-label="New conversation" disabled={busy || !messages.length} onClick={resetChat}><Plus size={20} /></button><button className="icon-button" aria-label="Settings" title="Settings" disabled={busy || !settingsLoaded} onClick={() => setSettingsOpen(true)}><Settings2 size={19} /></button></div>
     </header>
 
     <main className={`main ${messages.length ? 'has-messages' : ''}`}>
