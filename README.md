@@ -15,16 +15,28 @@ npm run build
 2. Click **Load unpacked** and select this project's **dist** folder.
 3. Pin **InPage AIssistant** to your Chrome toolbar.
 4. Open a page, for example <https://blog.cloudflare.com/code-mode/>, and click the extension icon.
-5. Open **Settings**, choose your AI provider, paste its API key, and click **Save settings**. OpenAI is selected by default; hosted providers include a default endpoint and model.
-6. Choose **Executives** from the audience menu and click **Give me the big picture**, or type your own question.
+5. Click the **Settings** icon (it opens the options page), choose your AI provider, paste its API key, and click **Save settings**. OpenAI is selected by default; hosted providers include a default endpoint and model.
+6. Click a suggested question, such as **Give me the big picture**, or type your own question.
 
-The page is included automatically when readable content is available; highlighting text is never required. Turn off **Include page** for general chat. Use **Manage** only when you want to inspect captured passages, exclude individual passages, or opt into comments. Click a citation to see its captured text and highlight the passage on the original page. Follow-up questions retain the current page context and conversation. **+** starts a new conversation.
+The panel keeps text to a minimum: hover an icon for its tooltip. The header shows the page title, with history (⋮) on the left and refresh, new conversation (**+**), theme, and settings on the right. Suggested questions appear as chat bubbles above the composer; click one to send it.
+
+The composer toolbar has three controls:
+
+- **Include page** (page icon): on by default when readable content is available; highlighting text is never required. Turn it off for general chat.
+- **Manage** (layers icon with the passage count): opens or closes the context panel on the right. Use it to exclude individual passages or opt into comments.
+- **Answer style**: click to cycle **Technical** → **Specialist** → **General** (default) → **Journalistic**. The choice is remembered on this device.
+
+Click a citation to see its captured text and highlight the passage on the original page. Follow-up questions retain the current page context and conversation.
+
+### Conversation history
+
+Each answered conversation is saved on this device and named by your AI provider, so names stay distinct (a duplicate name gets a number). Click **⋮** to open the history menu, choose **This site** or **All**, and click a conversation to continue it. A continued conversation keeps the passages it used, even if the page has changed since. **+** starts a new conversation on the current page. History keeps the newest 30 conversations for each site, at most 1,000 in total, and under 9 MB of storage; older ones are removed automatically. Hover a conversation to delete it.
 
 When content changes or you switch tabs, the panel marks the context stale, clears the page conversation, and continues in general chat without sending stale page content or metadata. Refresh to include the page again. Refreshing captures a new snapshot, resets passage exclusions, and starts a new conversation. Review the selected passages after refreshing. If page capture fails or no passages are included, you can still ask general questions.
 
 ## Configure your AI provider
 
-Right-click the extension icon and choose **Options**, or go to `chrome://extensions` → **InPage AIssistant** → **Details** → **Extension options**. The side panel also has a **Settings** button and an **Open full settings** link. After updating an unpacked installation, click **Reload** in `chrome://extensions` to register the new options page and permissions.
+Right-click the extension icon and choose **Options**, or go to `chrome://extensions` → **InPage AIssistant** → **Details** → **Extension options**. The **Settings** icon in the side panel opens the same page. After updating an unpacked installation, click **Reload** in `chrome://extensions` to register the new options page and permissions.
 
 | Provider | API base URL | Setup |
 | --- | --- | --- |
@@ -39,7 +51,7 @@ Right-click the extension icon and choose **Options**, or go to `chrome://extens
 | LM Studio | `http://localhost:1234/v1` | Start the server in the Developer tab. Load/select a model and save. A key is optional unless authentication is enabled. |
 | Custom (OpenAI-compatible) | Your server's base URL | Enter a base URL and model ID; add a key only if the server requires one. |
 
-Each provider keeps its own key and model. Switching providers restores its saved values; click **Save settings** to make it active. Settings changes apply to open panels and clear chat history. Requests go only to the selected provider; there is no automatic provider fallback.
+Each provider keeps its own key and model. Switching providers restores its saved values; click **Save settings** to make it active. Settings changes apply to open panels and start a new conversation (saved conversations stay in history). Requests go only to the selected provider; there is no automatic provider fallback.
 
 **Load models** makes a `GET /models` request without sending page content or starting a chat. Model IDs remain editable if discovery is unsupported or a model is missing. Cline's catalog can list pay-as-you-go models that use Cline credits rather than your pass; use a `cline-pass/` model for ClinePass. Command Code models that declare no Chat Completions endpoint are filtered from discovery. Claude models on Command Code require its Anthropic API and cannot use this extension's Chat Completions transport.
 
@@ -49,23 +61,23 @@ Provider API references: [DeepSeek](https://api-docs.deepseek.com/), [Neuralwatt
 
 ## Appearance
 
-The panel and options page follow your system light or dark setting by default. Use the theme button (monitor, sun, or moon icon) in the panel header or on the options page to choose **System**, **Light**, or **Dark**. The choice is saved on this device and applies to all extension pages. Colors, type (Inter, Inter Tight, JetBrains Mono), code blocks, and dropdowns follow the Cloudflare blog theme; the tokens are in `src/styles.css`.
+The panel and options page follow your system light or dark setting by default. Click the theme button (monitor, sun, or moon icon) in the panel header or on the options page to cycle **System** → **Light** → **Dark**. The choice is saved on this device and applies to all extension pages. Colors, type (Inter, Inter Tight, JetBrains Mono), and code blocks follow the Cloudflare blog theme; the tokens are in `src/styles.css`.
 
 ## Privacy and data flow
 
 - Page capture and source highlighting happen locally. There is no background crawling, analytics, or automatic AI request.
-- Only asking a question sends the audience and current conversation to your selected API server. When page content is included, the request also contains the selected passages, page title and URL, and coverage notes. General chat omits page content and metadata. The panel displays the provider and base URL before sending. Loading models sends only a model-list request and the selected provider's key, if provided.
+- Only asking a question sends the answer style and current conversation to your selected API server. After the first answer of a new conversation, one more request asks the same server for a short name; it contains the first question, the start of the answer, the page title (only when the page was included), and existing names on that site, but no page passages. When page content is included, the request also contains the selected passages, page title and URL, and coverage notes. General chat omits page content and metadata. The shield icon's tooltip in the composer names the provider and base URL before you send. Loading models sends only a model-list request and the selected provider's key, if provided.
 - Comments are excluded by default. Hidden content, navigation, forms, and editable drafts are omitted. Review extracted passages before sending sensitive content.
 - Changing page inclusion, article/comment selection, or passage exclusions clears the conversation so previous answers cannot reintroduce excluded context into a follow-up request.
 - API keys are stored in `chrome.storage.local`, restricted to trusted extension contexts. They persist across browser restarts until removed. Storage is not encrypted. Keys are never bundled, synced, included in prompts, or given to content scripts. **Remove API key & clear chat** removes the selected provider's key and clears chats in open panels. Existing OpenRouter session settings migrate on first load after updating, if still present.
-- Chat and page snapshots remain in panel memory and are cleared when the panel is closed. The selected provider and any upstream model provider have their own retention policies. Choosing a local server sends requests to that server; its configuration determines whether inference stays local.
+- Conversation history is stored in `chrome.storage.local` (trusted extension contexts only, not encrypted, not synced): messages, the page title and URL, and only the passages each conversation used. History stays under 9 MB, within Chrome's 10 MB extension storage limit, by removing the oldest conversations first. Delete a conversation from the history menu. The selected provider and any upstream model provider have their own retention policies. Choosing a local server sends requests to that server; its configuration determines whether inference stays local.
 - The extension requests access to all http and https sites at installation, so the panel can read whichever tab is active without an extra toolbar click. It reads a page only when the panel captures or refreshes it, and has no persistent content scripts. The same grant covers API hosts, including local servers.
 
 ## Coverage and limits
 
 The first version reads the rendered current page. It does not query Jira/Confluence APIs or search an Atlassian workspace. Jira and Confluence selectors are covered with local fixtures; authenticated tenant layouts have not been verified live.
 
-It captures visible DOM content, including content below the fold. Collapsed, unloaded, virtualized, cross-frame, image-only, and inaccessible shadow-root content may be unavailable. Open a collapsed discussion or load more comments, then refresh. No comments found means no readable comments were detected, not that a page has none. The context inspector reports coverage limitations.
+It captures visible DOM content, including content below the fold. Collapsed, unloaded, virtualized, cross-frame, image-only, and inaccessible shadow-root content may be unavailable. Open a collapsed discussion or load more comments, then refresh. No comments found means no readable comments were detected, not that a page has none. The info icon in the context panel lists coverage limitations in its tooltip.
 
 The snapshot is capped at 60,000 characters and 300 passages, with a visible notice if truncated. This version has no retrieval backend or automatic multi-page fetching. Chrome internal pages, the Web Store, local files, and PDF viewers are unsupported.
 
