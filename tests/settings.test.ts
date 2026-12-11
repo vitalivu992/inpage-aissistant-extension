@@ -76,6 +76,15 @@ describe('extension storage and access', () => {
     expect(local.set).toHaveBeenCalledWith({ settings: configuration });
   });
 
+  it('loads and saves in Firefox, which has no setAccessLevel', async () => {
+    const configuration = normalizeConfiguration({ apiKey: 'saved-test', model: 'test-model' });
+    const { local } = mockChrome(configuration);
+    delete (local as Partial<typeof local>).setAccessLevel;
+    expect(await loadConfiguration()).toEqual(configuration);
+    await saveConfiguration(configuration);
+    expect(local.set).toHaveBeenCalledWith({ settings: configuration });
+  });
+
   it('requests just the selected host and reports denied permission', async () => {
     const request = vi.fn().mockResolvedValue(false);
     vi.stubGlobal('chrome', { runtime: { id: 'test-extension' }, permissions: { request } });

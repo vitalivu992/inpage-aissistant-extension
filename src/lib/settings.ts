@@ -44,7 +44,8 @@ let previewConfiguration = DEFAULT_CONFIGURATION;
 
 export async function loadConfiguration(): Promise<Configuration> {
   if (!isExtension()) return previewConfiguration;
-  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  // Firefox has no setAccessLevel; its content scripts can read storage.local, but ours never do.
+  await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
   const { settings } = await chrome.storage.local.get('settings');
   if (settings) return normalizeConfiguration(settings);
   const legacy = await chrome.storage.session.get('settings');
@@ -57,7 +58,8 @@ export async function loadConfiguration(): Promise<Configuration> {
 
 export async function saveConfiguration(configuration: Configuration) {
   if (!isExtension()) { previewConfiguration = configuration; return; }
-  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  // Firefox has no setAccessLevel; its content scripts can read storage.local, but ours never do.
+  await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' });
   await chrome.storage.local.set({ settings: configuration });
 }
 

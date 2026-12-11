@@ -218,8 +218,6 @@ summary {
 
 /* Shell: one slim header, the conversation, one composer */
 .app-shell {
-  max-width: 760px;
-  margin: 0 auto;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -293,6 +291,32 @@ summary {
 }
 .brand-dot {
   color: var(--accent);
+}
+.app-brand {
+  flex: none;
+  gap: 6px;
+  padding: 0 6px 0 2px;
+  font-size: 16px;
+}
+.brand-mark {
+  height: 24px;
+  width: 24px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  position: relative;
+}
+.brand-mark > svg:first-child {
+  transform: translate(-2px, 2px);
+}
+.brand-spark {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  background: var(--accent);
 }
 .setup-notice {
   display: flex;
@@ -563,6 +587,9 @@ summary {
 /* Composer */
 .composer-area {
   flex: none;
+  width: 100%;
+  max-width: 470px;
+  margin: 0 auto;
   padding: 0 10px 10px;
   background: var(--background);
   position: relative;
@@ -1232,16 +1259,6 @@ input[type=checkbox] {
   from {
     transform: translateX(-16px);
     opacity: 0;
-  }
-}
-@media (min-width: 601px) {
-  body {
-    background: var(--surface);
-  }
-  .app-shell {
-    max-width: 470px;
-    border-left: 1px solid var(--border);
-    border-right: 1px solid var(--border);
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, BookOpen, ChevronRight, Code2, ExternalLink, FileText, Globe2, GraduationCap, Info, Layers3, MoreVertical, Newspaper, Plus, RefreshCw, Settings2, ShieldCheck, Square, Trash2, Users, X } from 'lucide-react';
+import { ArrowUp, BookOpen, ChevronRight, Code2, ExternalLink, FileText, Globe2, GraduationCap, Info, Layers3, Menu, Newspaper, Plus, RefreshCw, Settings2, ShieldCheck, Sparkles, Square, Trash2, Users, X } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { askAI, DEFAULT_CONTEXT_TOKENS, fullPageChars, generateTitle, modelContextTokens, selectedSources } from './lib/ai';
 import { isBlockedSite } from './lib/blocked';
@@ -34,6 +34,10 @@ function loadAudience(): Audience {
 }
 function saveAudience(value: Audience) {
   try { localStorage.setItem(AUDIENCE_KEY, value); } catch { /* Storage unavailable: the choice lasts for this panel only. */ }
+}
+
+function Brand() {
+  return <span className="brand-mark"><BookOpen size={15} strokeWidth={1.7} /><Sparkles className="brand-spark" size={9} /></span>;
 }
 
 type Current = { id: string; createdAt: number; domain: string; title: string };
@@ -306,7 +310,8 @@ export default function App() {
 
   return <div className="app-shell">
     <header className="app-header">
-      <button className="icon-button" aria-label="Conversation history" aria-expanded={historyOpen} title="History" disabled={busy} onClick={() => setHistoryOpen((open) => !open)}><MoreVertical size={17} /></button>
+      <button className="icon-button" aria-label="Conversation history" aria-expanded={historyOpen} title="History" disabled={busy} onClick={() => setHistoryOpen((open) => !open)}><Menu size={17} /></button>
+      <span className="brand app-brand" aria-label="InPage AIssistant"><Brand /><span aria-hidden="true">inpage<span className="brand-dot">.</span></span></span>
       <div className="page-info" title={pageTooltip}>
         <Globe2 size={14} />
         <h1 className="page-title">{capturing ? 'Reading page…' : context?.title || 'No page'}</h1>
