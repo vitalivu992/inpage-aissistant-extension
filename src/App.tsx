@@ -62,7 +62,7 @@ export default function App() {
       if (!tab?.id) throw new Error('Open a webpage and click the InPage toolbar icon to read it.');
       if (tab.url && !/^https?:/.test(tab.url)) throw new Error('Open a regular webpage. Chrome settings, the Web Store, and local files cannot be read.');
       try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] }); }
-      catch { throw new Error('Click the InPage icon in your browser toolbar on this page to grant access, then refresh the context.'); }
+      catch { throw new Error('This page cannot be read. Chrome blocks extensions on some pages, such as the Web Store.'); }
       const result = await chrome.tabs.sendMessage(tab.id, { type: 'CAPTURE' });
       if (!result?.context) throw new Error(result?.error || 'The page could not be read. Please try again.');
       setContext(result.context); setTabId(tab.id); setExcluded([]); setIncludePage(true); setStale(false); setMessages([]); setActiveSource(null);
