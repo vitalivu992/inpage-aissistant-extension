@@ -1,0 +1,147 @@
+# Like llm-grammarly: branch pushes release a patch; manual runs release a minor.
+# Gitea falls back to .github/workflows when .gitea/workflows does not exist.
+# Each store rebuilds its package so retrying a failed job works on Gitea.
+name: release
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Select and stamp the release version
+        id: version
+        env:
+          BUMP: ${{ github.event_name == 'workflow_dispatch' && 'minor' || 'patch' }}
+        run: |
+          version=$(node scripts/version.mjs next "$BUMP")
+          node scripts/version.mjs set "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building v$version"
+      - run: npm ci
+      - run: npm test
+      - run: npm run zip
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      # Gitea's artifact backend uses v3; GitHub.com requires v4 or later.
+      - name: Upload packages (Gitea)
+        if: github.server_url != 'https://github.com'
+        uses: actions/upload-artifact@v3
+        with:
+          name: packages
+          path: artifacts/packages/*.zip
+          if-no-files-found: error
+      - name: Upload packages (GitHub)
+        if: github.server_url == 'https://github.com'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: artifacts/packages/*.zip
+          if-no-files-found: error
+
+  tag:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Tag the tested commit
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          git fetch --tags --force
+          if git rev-parse --verify "refs/tags/$tag" >/dev/null 2>&1; then
+            if [ "$(git rev-list -n 1 "$tag")" != "$GITHUB_SHA" ]; then
+              echo "Tag $tag already belongs to another commit. Start a new release run."
+              exit 1
+            fi
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
+
+  chrome:
+    needs: [build, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Rebuild the tested version
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          node scripts/version.mjs set "$VERSION"
+          npm run zip
+      - name: Upload and submit to Chrome Web Store
+        run: node scripts/publish.mjs chrome "artifacts/packages/inpage-aissistant-$VERSION-chromium.zip"
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          CWS_SERVICE_ACCOUNT_KEY: ${{ secrets.CWS_SERVICE_ACCOUNT_KEY }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+
+  edge:
+    needs: [build, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Rebuild the tested version
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          node scripts/version.mjs set "$VERSION"
+          npm run zip
+      - name: Upload and submit to Edge Add-ons
+        run: node scripts/publish.mjs edge "artifacts/packages/inpage-aissistant-$VERSION-chromium.zip"
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}

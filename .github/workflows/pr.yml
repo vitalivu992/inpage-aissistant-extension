@@ -1,0 +1,29 @@
+# Validate the same Chromium package used by the release workflow, without publishing.
+name: pr
+
+on:
+  pull_request:
+    branches: [master, main]
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run zip
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
