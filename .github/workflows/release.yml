@@ -6,6 +6,8 @@ name: release
 on:
   push:
     branches: [master, main]
+    # Website and documentation changes do not need a store release.
+    paths-ignore: ['pages/**', 'docs/**', '**.md']
   workflow_dispatch:
 
 concurrency:

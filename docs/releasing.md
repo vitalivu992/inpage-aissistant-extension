@@ -5,7 +5,7 @@ Workflows live in `.github/workflows` and run on GitHub Actions or Gitea Actions
 | Event | Version | Result |
 | --- | --- | --- |
 | Pull request into `master` or `main` | Current source version | Unit tests, build, Chromium browser tests, ZIP validation, and `web-ext lint`. No tag or publishing. |
-| Push to `master` or `main` | Next patch after the highest `vX.Y.Z` tag | Test, package, upload ZIP artifacts, tag the tested commit, and submit to Chrome, Edge, and Firefox. |
+| Push to `master` or `main` (except pushes that only change `pages/`, `docs/`, or Markdown files) | Next patch after the highest `vX.Y.Z` tag | Test, package, upload ZIP artifacts, tag the tested commit, and submit to Chrome, Edge, and Firefox. |
 | **Actions → release → Run workflow** on `master` or `main` | Next minor, patch reset to zero | Same as a push. Manual runs on other branches are skipped. |
 
 ## Versioning
