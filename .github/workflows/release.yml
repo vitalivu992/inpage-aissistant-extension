@@ -1,4 +1,4 @@
-# Like llm-grammarly: branch pushes release a patch; manual runs release a minor.
+# Branch pushes release a patch; manual runs release a minor.
 # Gitea falls back to .github/workflows when .gitea/workflows does not exist.
 # Each store rebuilds its package so retrying a failed job works on Gitea.
 name: release
