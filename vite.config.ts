@@ -10,5 +10,6 @@ export default defineConfig({
       output: { entryFileNames: (chunk) => chunk.name === 'background' ? 'background.js' : 'assets/[name]-[hash].js' },
     },
   },
-  test: { environment: 'jsdom', include: ['tests/**/*.test.ts'] },
+  // jsdom's getComputedStyle is slow on shared CI runners; the full-page extraction test took ~15s there.
+  test: { environment: 'jsdom', include: ['tests/**/*.test.ts'], testTimeout: 60_000 },
 });
