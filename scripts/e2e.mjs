@@ -364,8 +364,7 @@ try {
   report.checks.push('Cold start on an unsupported Chrome page still permits general chat without any captured page');
 
   if (live) {
-    const credentialText = await readFile(join(homedir(), '.linhvu'), 'utf8');
-    const apiKey = process.env.OPENROUTER_API_KEY || credentialText.match(/^\s*(?:export\s+)?OPENROUTER_API_KEY\s*=\s*["']?([^\s"']+)/m)?.[1];
+    const apiKey = process.env.OPENROUTER_API_KEY;
     assert(apiKey, 'OPENROUTER_API_KEY is required for --live');
     await worker.evaluate((key) => chrome.storage.local.set({ settings: { provider: 'openrouter', connections: { openrouter: { apiKey: key, model: 'deepseek/deepseek-v4.1-flash-1017', baseUrl: 'https://openrouter.ai/api/v1' } } } }), apiKey);
     await page.goto('https://blog.cloudflare.com/code-mode/', { waitUntil: 'domcontentloaded', timeout: 60_000 });
