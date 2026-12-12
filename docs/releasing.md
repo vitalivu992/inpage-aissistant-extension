@@ -50,3 +50,7 @@ A missing secret fails that store's job and names the missing values. Credential
 - Keep the workflows in `.github/workflows` and do not add `.gitea/workflows`; Gitea uses the first existing directory in `WORKFLOW_DIRS` ([configuration](https://docs.gitea.com/administration/config-cheat-sheet/#actions-actions)).
 - The release workflow uses `actions/upload-artifact@v3` on Gitea and `@v4` on GitHub. If the server sets `DEFAULT_ACTIONS_URL=self`, mirror `actions/checkout@v4`, `actions/setup-node@v4`, and `actions/upload-artifact@v3` ([FAQ](https://docs.gitea.com/usage/actions/faq/)).
 - The tag job needs `contents: write`. Protect the main branch and require `pr / check` if releases must be reviewed.
+
+## Website
+
+`pages/` is the static landing page served at <https://inpage-aissistant.supersimplesoftwares.top>. It has no build step: deploy it to Cloudflare Pages with an empty build command and `pages` as the output directory, or run `npx wrangler pages deploy pages`. `pages/_headers` sets the security and cache headers. Replace the `#TODO-…-url` store links in `pages/index.html` once the listings are published.
